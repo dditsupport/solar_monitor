@@ -49,9 +49,11 @@ Deploy in this order:
    `backend/migrations/011_remove_implausible_readings.sql` **once** (deletes
    readings no PZEM can produce, e.g. 6,170 V / 99,999 A / 68 MWh, and rebuilds
    the counter resets they caused; the meter reading drops back to the real
-   value the next time the dashboard is opened).
+   value the next time the dashboard is opened), then
+   `backend/migrations/012_drop_radio_rest.sql` **once**, after step 1's upload
+   (drops the two radio-rest columns the new files no longer use).
 3. On each device, check that the unsynced count is **0** (serial `INFO`, or
-   Device Info in the app). Then flash firmware **1.2.0**. Rows still buffered
+   Device Info in the app). Then flash firmware **1.2.2**. Rows still buffered
    in the pre-1.1 format are discarded by 1.1.x and later.
 4. Install the new app build.
 
@@ -155,9 +157,11 @@ to go back to the default.
 | E3 | After boot, watch serial | `NTP sync ok` only after Wi-Fi connects. Admin RTC drift shows a real value, not always 0 s right after each reboot. |
 | E4 | Unplug/replug power 5 times, each under 60 s | Serial: `BOOT-LOOP TRIPPED (consec=5)`. About 10 min later: `re-enabling Wi-Fi`, then `POST ok`. |
 | E5 | Last sync on the dashboard | Matches the device's real last POST (IST). |
-| E6 | Hotspot ON, default 900 s interval, serial monitor open for 45 min | A `POST ok` about every 15 min and **no** `[health] stuck-wifi` / `radio rest` lines between them. |
+| E6 | Hotspot ON, default 900 s interval, serial monitor open for 45 min | A `POST ok` about every 15 min and **no** `[health] stuck-wifi` lines between them. |
 | E6b | With the PZEM UART link disturbed (loose RX/TX or long unshielded wires), serial monitor open | Garbled readings show as `[pzem] implausible reading rejected (...)` (at most one line a minute); no row with absurd V / A / W / kWh reaches the server. |
 | E6c | Serial monitor open, PZEM working. Briefly short the PZEM TX line to GND (or unplug and replug its RX/TX) for ~15 s, then restore it | After ~10 failed reads: `[pzem] 10 failed reads in a row - serial link reopened` (at most once a minute). Once the link is restored: `[pzem] serial link back after N failed reads` and readings resume **without a reboot** (before 1.2.1 they stayed failed until the next reboot). |
+| E6d | Devices page: set Nightly reboot 1, From/To = the current hour → next hour. Let the device sync, then connect the Android app and leave it connected | No reboot while connected until the window's last 10 min; then `[health] nightly reboot at HH:MM` and the device restarts anyway (before 1.2.2 a phone held connected all hour skipped that night). Disconnect early instead and it reboots at its usual minute. |
+| E6e | Hotspot ON with rows waiting, then make the hotspot pass no traffic while staying up (e.g. turn mobile data off) for 10+ min | `[health] stuck-wifi: associated but no POST for 600 s — reconnecting Wi-Fi`. Wi-Fi drops for ~5 s and reconnects; BLE (the app) stays connected throughout. |
 | E7 | Jio AirFiber / Airtel Xstream router (set it to ch 13 if it allows), device given its Wi-Fi | Serial: one `[wifi] "<ssid>" AA:BB:.. ch 13 … dBm auth=…` line per 2.4 GHz radio, then `connecting to "<ssid>" (pinned … ch 13)` and `connected`. |
 | E8 | After E7, change the router's channel and reboot it | One `did not connect (… reason=… <text>)`, `pinned attempt failed - retrying unpinned`, then `connected` in the same cycle. |
 | E9 | Hidden phone hotspot | `not in scan (hidden, asleep or weak) — trying anyway`, then an unpinned `connecting to …` and `connected` (unchanged behaviour). |

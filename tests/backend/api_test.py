@@ -142,7 +142,7 @@ check("owner renames her device (name, location, meter baseline, adjustment)", c
 code, j = md(alice, t["csrf"], action="set_interval", device_id="dev-a", log_interval_sec="300")
 check("owner sets the log interval", code == 200 and sql("SELECT log_interval_sec FROM device_meta WHERE device_id='dev-a'") == "300", (code, j))
 code, j = md(alice, t["csrf"], action="set_maintenance", device_id="dev-a", nightly_reboot_enable="1",
-             nightly_reboot_start_hour="2", nightly_reboot_end_hour="4", radio_rest_interval_sec="", radio_rest_duration_sec="")
+             nightly_reboot_start_hour="2", nightly_reboot_end_hour="4")
 check("owner sets maintenance", code == 200 and sql("SELECT nightly_reboot_end_hour FROM device_meta WHERE device_id='dev-a'") == "4", (code, j))
 code, j = md(alice, t["csrf"], action="set_interval", device_id="dev-a", log_interval_sec="0")
 code, j = md(alice, t["csrf"], action="list")
@@ -319,6 +319,22 @@ check("after 011: no counter resets left, period total = 485,171 -> 505,345 Wh",
       sql("SELECT COUNT(*) FROM energy_resets WHERE device_id='dev-h'") == "0" and abs(rh["total_kwh"] - 20.174) < 1e-6,
       (sql("SELECT COUNT(*) FROM energy_resets WHERE device_id='dev-h'"), rh["total_kwh"]))
 check("011 recounts the admin row count", sql("SELECT total_readings FROM device_meta WHERE device_id='dev-h'") == "3")
+
+# ---------- 12. migration 012 drops the radio-rest columns -----------------------
+# schema.sql no longer has them, so add them back the way migration 007 did (a
+# server that ran 007) and check 012 removes them, and is safe to run twice.
+sql("ALTER TABLE device_meta ADD COLUMN radio_rest_interval_sec INT UNSIGNED NULL, "
+    "ADD COLUMN radio_rest_duration_sec INT UNSIGNED NULL")
+mig12 = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../backend/migrations/012_drop_radio_rest.sql")).read()
+r1 = subprocess.run(["mariadb", "-uroot", "--socket=" + SOCK, DB], input=mig12, text=True, capture_output=True)
+r2 = subprocess.run(["mariadb", "-uroot", "--socket=" + SOCK, DB], input=mig12, text=True, capture_output=True)
+check("012 drops both radio-rest columns, and runs twice without error",
+      r1.returncode == 0 and r2.returncode == 0 and
+      sql("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+          "AND table_name='device_meta' AND column_name LIKE 'radio_rest%'") == "0",
+      (r1.stderr, r2.stderr))
+code, j = md(alice, t["csrf"], action="list")
+check("after 012: the Devices list still loads", code == 200 and j.get("ok"), (code, j))
 
 print("\n%d failure(s)" % fails)
 sys.exit(1 if fails else 0)

@@ -73,8 +73,6 @@ CREATE TABLE IF NOT EXISTS device_meta (
   nightly_reboot_enable     TINYINT(1)       NULL,
   nightly_reboot_start_hour TINYINT UNSIGNED NULL,
   nightly_reboot_end_hour   TINYINT UNSIGNED NULL,
-  radio_rest_interval_sec   INT UNSIGNED     NULL,
-  radio_rest_duration_sec   INT UNSIGNED     NULL,
   -- 0 = this device's readings still need scanning for counter drops (see
   -- energy_resets); readings.php does it once on first read.
   resets_scanned            TINYINT(1)       NOT NULL DEFAULT 1,

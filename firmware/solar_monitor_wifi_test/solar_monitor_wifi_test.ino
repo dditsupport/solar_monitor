@@ -437,10 +437,7 @@ static void connectivity_task(void *) {
   // ASSOCIATED without a successful POST; reset by a dropped link or a POST.
   uint32_t stuck_wifi_sec   = 0;
   uint32_t last_since_post  = UINT32_MAX;
-  bool     stuck_rest_tried = false;
-  bool     force_radio_rest = false;
-  // Timestamp of the last radio rest, periodic or forced.
-  uint64_t last_radio_rest_us = time_source::monotonic_us();
+  bool     stuck_reconnect_tried = false;
 
   for (;;) {
     esp_task_wdt_reset();
@@ -481,54 +478,6 @@ static void connectivity_task(void *) {
       }
     }
 
-    // ---- Periodic radio rest -----------------------------------------------
-    // Take Wi-Fi and BLE off-air briefly on a fixed schedule, then bring them
-    // back and sync straight away. This is what breaks a stale association that
-    // try_connect_known()'s WL_CONNECTED fast path would otherwise reuse
-    // indefinitely, without paying for a reboot. See config.h for the why.
-    {
-      // The rest MECHANISM always runs: the stuck-Wi-Fi escalation drives it
-      // through force_radio_rest, and that is the path that earns its keep — it
-      // reassociates only when the device is demonstrably stuck. Only the blind
-      // periodic SCHEDULE is optional, so a server-pushed interval of 0 retires
-      // the timer WITHOUT disabling on-demand reassociation.
-      uint32_t rest_interval = storage::radio_rest_interval_sec();
-      bool periodic_rest_due =
-          rest_interval > 0 &&
-          (time_source::monotonic_us() - last_radio_rest_us) >=
-              (uint64_t)rest_interval * 1000000ULL;
-      // Defer past the deadline while a phone is connected rather than cutting
-      // the session off; the rest happens as soon as it disconnects.
-      if ((periodic_rest_due || force_radio_rest) &&
-          !ble_service::is_connected() && !setup_ap::active()) {
-        force_radio_rest = false;
-        uint32_t rest_dur = storage::radio_rest_duration_sec();
-        LOG_PRINTF("[health] radio rest: off-air for %u s\n", (unsigned)rest_dur);
-        ble_service::pause_advertising();
-        wifi_sync::radio_off();
-
-        // Sleep the window out in 1 s slices so the task WDT keeps being fed
-        // and the sampling task keeps its slot. PZEM sampling and log writes
-        // are unaffected — rows buffer to LittleFS and ship on the next cycle.
-        for (uint32_t i = 0; i < rest_dur; ++i) {
-          esp_task_wdt_reset();
-          vTaskDelay(pdMS_TO_TICKS(1000));
-        }
-
-        wifi_sync::radio_on();
-        ble_service::resume_advertising();
-        LOG_PRINTLN("[health] radio rest over - reassociating");
-
-        last_radio_rest_us = time_source::monotonic_us();
-        // Don't wait out the rest of the normal WIFI_SCAN_INTERVAL_SEC tick;
-        // prove the new association immediately.
-        wifi_sync::request_immediate_sync();
-        // The rest deliberately took BLE off-air, so don't let that idle window
-        // count against the stuck-BLE watchdog below.
-        last_ble_alive_us = time_source::monotonic_us();
-      }
-    }
-
     // ---- Stuck-watchdog soft reboots ---------------------------------------
     // Independent of the 30 s task WDT — these catch the subtler case where
     // every task is alive but the radio side is silently dead.
@@ -543,8 +492,8 @@ static void connectivity_task(void *) {
     //  - an associated device with an empty buffer is not stuck either: it
     //    has nothing to POST until the next row (log interval, 900 s by
     //    default) or the hourly heartbeat. Counting that idle time tripped the
-    //    600 s reassociation ~10 min after every upload, taking Wi-Fi and BLE
-    //    off-air for a radio rest every 15 minutes.
+    //    600 s reassociation ~10 min after every upload, dropping Wi-Fi
+    //    every 15 minutes.
     // With rows waiting, a cycle (every WIFI_SCAN_INTERVAL_SEC) POSTs them, so
     // 600 s of that without a POST landing is ~5 failed cycles: a real fault.
     // Any POST landing drives seconds_since_last_successful_post() backwards,
@@ -554,25 +503,38 @@ static void connectivity_task(void *) {
       if (!wifi_sync::is_associated() || since_post == UINT32_MAX ||
           storage::current_unsynced_count() == 0) {
         stuck_wifi_sec = 0;        // offline, nothing posted yet this boot,
-        stuck_rest_tried = false;  // or nothing waiting to be posted
+        stuck_reconnect_tried = false;  // or nothing waiting to be posted
       } else if (since_post < last_since_post) {
         stuck_wifi_sec = 0;        // a POST just landed
-        stuck_rest_tried = false;
+        stuck_reconnect_tried = false;
       } else {
         stuck_wifi_sec++;          // associated, and still nothing gets through
       }
       last_since_post = since_post;
     }
 
-    // Escalation 1: reassociate. A stale association survives WL_CONNECTED, and
-    // a radio rest is the cheap cure — one sync interval, no reboot, uptime and
-    // boot_id preserved. Only tried once per stuck episode.
+    // Escalation 1: reconnect. A stale association survives WL_CONNECTED, and
+    // dropping it is the cheap cure — one sync interval, no reboot, uptime and
+    // boot_id preserved. Only tried once per stuck episode. Wi-Fi only: BLE
+    // keeps running, so a connected phone is not cut off. Not while the setup
+    // hotspot is open (it needs the radio); tried once it closes.
 #if STUCK_WIFI_REASSOC_SEC > 0
-    if (stuck_wifi_sec >= STUCK_WIFI_REASSOC_SEC && !stuck_rest_tried) {
-      LOG_PRINTF("[health] stuck-wifi: associated but no POST for %u s — forcing reassociation\n",
+    if (stuck_wifi_sec >= STUCK_WIFI_REASSOC_SEC && !stuck_reconnect_tried &&
+        !setup_ap::active()) {
+      LOG_PRINTF("[health] stuck-wifi: associated but no POST for %u s — reconnecting Wi-Fi\n",
                  (unsigned)stuck_wifi_sec);
-      stuck_rest_tried = true;
-      force_radio_rest = true;
+      stuck_reconnect_tried = true;
+      wifi_sync::radio_off();
+      // A few seconds fully off, so the access point also sees us leave and
+      // the next connect starts from scratch. 1 s slices keep the task WDT fed.
+      for (int i = 0; i < 5; ++i) {
+        esp_task_wdt_reset();
+        vTaskDelay(pdMS_TO_TICKS(1000));
+      }
+      wifi_sync::radio_on();
+      // Prove the new association straight away rather than waiting out the
+      // rest of the normal WIFI_SCAN_INTERVAL_SEC.
+      wifi_sync::request_immediate_sync();
     }
 #endif
 
@@ -649,8 +611,13 @@ static void connectivity_task(void *) {
         // >= rather than == so a missed minute (the task can be busy inside a
         // sync cycle) still fires later in the window instead of skipping the
         // night entirely.
+        // A connected phone defers the reboot, but only until the window's last
+        // NIGHTLY_REBOOT_FORCE_LAST_MIN minutes: a BLE link held open all hour
+        // (by anything nearby) must not skip the night. See config.h.
+        bool force_now = win_min >= span_min - NIGHTLY_REBOOT_FORCE_LAST_MIN;
         if (in_window && win_min >= s_target_min &&
-            !ble_service::is_connected() && !wifi_sync::is_radio_busy()) {
+            (force_now || !ble_service::is_connected()) &&
+            !wifi_sync::is_radio_busy()) {
           // Record the day BEFORE restarting, or the new boot would land back
           // inside the window and reboot again.
           storage::set_last_nightly_reboot_day(today);

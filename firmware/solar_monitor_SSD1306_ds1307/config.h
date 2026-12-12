@@ -1,7 +1,7 @@
 #pragma once
 
 // ---------- Identity / build ----------
-#define FW_VERSION              "1.2.1"
+#define FW_VERSION              "1.2.2"
 
 // ---------- Backend ----------
 // The ingest endpoint URL is split into two parts:
@@ -212,9 +212,11 @@
 // reacting when something was).
 //
 // Escalation, cheapest first:
-//   STUCK_WIFI_REASSOC_SEC — force a radio rest, i.e. a full reassociation with
+//   STUCK_WIFI_REASSOC_SEC — force a Wi-Fi reconnect: drop the association,
+//     power the Wi-Fi PHY down for a few seconds, then connect from scratch with
 //     a fresh DHCP lease and DNS servers. A stale association is the usual cause
-//     and this costs one sync interval instead of a reboot. 0 disables.
+//     and this costs one sync interval instead of a reboot. BLE is left alone.
+//     0 disables.
 //   STUCK_WIFI_REBOOT_SEC  — if reassociating did not help either, reboot.
 // A boot that has never posted at all is exempt from both (a fresh or
 // unprovisioned device must not reboot itself); the heap watchdog and the TLS
@@ -242,8 +244,9 @@
 // it would fire again a second later, in a loop. It also requires a trusted wall
 // clock (no clock, no schedule), skips a device that booted less than
 // NIGHTLY_REBOOT_MIN_UPTIME_SEC ago (already fresh), and defers while a phone is
-// connected over BLE or a sync is in flight, retrying each second until the
-// window closes.
+// connected over BLE (only until the window's last NIGHTLY_REBOOT_FORCE_LAST_MIN
+// minutes) or while a sync is in flight, retrying each second until the window
+// closes.
 //
 // Disable by pushing nightly_reboot_enable=false from the server, or build
 // with NIGHTLY_REBOOT_ENABLE_DEFAULT 0 for units that have never synced.
@@ -256,47 +259,13 @@
 #define NIGHTLY_REBOOT_END_HOUR_DEFAULT     5     // local time, exclusive
 // Compile-time only: an internal safety rail, not an ops knob.
 #define NIGHTLY_REBOOT_MIN_UPTIME_SEC 600   // don't reboot a device that just booted
+// The reboot waits while a phone is connected over BLE, so a setup session is
+// not cut off. But anything nearby can open a BLE connection and hold it, and
+// one held through the whole window used to skip that night's reboot entirely.
+// In the window's last NIGHTLY_REBOOT_FORCE_LAST_MIN minutes the reboot goes
+// ahead even with a phone connected.
+#define NIGHTLY_REBOOT_FORCE_LAST_MIN 10
 #define STUCK_BLE_REBOOT_SEC    43200     // 12 h
-
-// ---------- Periodic radio rest ----------
-// Every storage::radio_rest_interval_sec() the connectivity task takes the radio
-// off-air for RADIO_REST_DURATION_SEC: the STA is disassociated and the Wi-Fi
-// PHY is powered down (WIFI_OFF), and BLE advertising is stopped. Both then
-// come back and a sync runs immediately on the fresh link.
-//
-// Why: try_connect_known() reuses an existing association whenever
-// WiFi.status() reports WL_CONNECTED, and run_cycle() only tears the link down
-// when that function fails. So if the STA is left holding a STALE association
-// after the AP restarts — routine with a phone hotspot: screen off, band
-// switch, DHCP renewal, a carrier blip — every POST fails at DNS/TCP while the
-// driver still reports "connected", and nothing in the firmware ever forces a
-// reassociation. Before this, the only escape was the STUCK_WIFI_REBOOT_SEC
-// reboot 6 h later. The rest caps that window at one interval and costs a
-// reassociation rather than a reboot, so uptime, boot_id and the buffered log
-// all survive. It also gives the PA and the shared 2.4 GHz front end a
-// periodic idle window.
-//
-// No data is lost across a rest: the sampling task keeps writing rows to
-// LittleFS throughout and they ship on the cycle that follows. The rest is
-// deferred while a phone is connected over BLE, so a provisioning session is
-// never cut off mid-way.
-//
-// A radio_rest_interval_sec of 0 (the default) retires the PERIODIC timer only;
-// the stuck-Wi-Fi escalation still forces a rest on demand, which is the path
-// that earns its keep.
-// 0 = no blind periodic rest. Retired deliberately: it was written as THE fix
-// for a stale association, before the stuck-Wi-Fi escalation gained an on-demand
-// reassociation (STUCK_WIFI_REASSOC_SEC). That path does the same job strictly
-// better — it fires only when the device is demonstrably associated-but-not-
-// posting, instead of taking the radio off-air eight times a day on the chance
-// something is wrong. Setting this to 0 disables ONLY the timer; the rest
-// mechanism stays compiled and on-demand reassociation still works. Give it a
-// non-zero interval only if field logs show stale associations that the
-// on-demand path is not catching.
-// Defaults only — both are server-pushable (radio_rest_interval_sec /
-// radio_rest_duration_sec) and cached in NVS.
-#define RADIO_REST_INTERVAL_SEC_DEFAULT 0    // periodic rest off; on-demand still active
-#define RADIO_REST_DURATION_SEC_DEFAULT 45   // seconds fully off-air (<= 120)
 
 // ---------- Heap leak tracing ----------
 // Field logs showed free heap falling ~41 B per POST, monotonically — a LEAK,

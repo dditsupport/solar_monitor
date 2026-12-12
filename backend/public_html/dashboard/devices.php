@@ -16,8 +16,7 @@ $st = $pdo->prepare(
             m.total_readings, m.log_interval_sec,
             m.heap_free, m.heap_largest, m.heap_min, m.heap_at,
             m.nightly_reboot_enable, m.nightly_reboot_start_hour,
-            m.nightly_reboot_end_hour, m.radio_rest_interval_sec,
-            m.radio_rest_duration_sec,
+            m.nightly_reboot_end_hour,
             (SELECT r.drift_sec FROM rtc_drift_log r
               WHERE r.device_id = d.device_id
               ORDER BY r.measured_at DESC LIMIT 1) AS rtc_drift_sec,
@@ -61,8 +60,7 @@ $ADJUST_HELP  = "Signed correction (kWh) added alongside Old meter kWh, so the d
 $INTERVAL_HELP = "Seconds between logged readings. Leave blank to follow the server "
                . "default (" . (int)DEFAULT_LOG_INTERVAL_SEC . " s).";
 $MAINT_HELP = "Blank = leave the device on its own default. Nightly reboot: 1 = on, 0 = off, "
-            . "inside the From-To hours. Radio rest: seconds between short Wi-Fi rests "
-            . "(0 = never), and how long each rest lasts.";
+            . "inside the From-To hours.";
 ?>
 <!doctype html>
 <html lang="en"><head>
@@ -153,14 +151,6 @@ $MAINT_HELP = "Blank = leave the device on its own default. Nightly reboot: 1 = 
       <label class="f" title="<?= h($MAINT_HELP) ?>"><span>To (h)</span>
         <input class="nr-eh" type="number" min="1" max="24" step="1" placeholder="—"
                value="<?= $d['nightly_reboot_end_hour'] === null ? '' : (int)$d['nightly_reboot_end_hour'] ?>">
-      </label>
-      <label class="f" title="<?= h($MAINT_HELP) ?>"><span>Radio rest (s)</span>
-        <input class="rr-int" type="number" min="0" max="86400" step="1" placeholder="—"
-               value="<?= $d['radio_rest_interval_sec'] === null ? '' : (int)$d['radio_rest_interval_sec'] ?>">
-      </label>
-      <label class="f" title="<?= h($MAINT_HELP) ?>"><span>Rest for (s)</span>
-        <input class="rr-dur" type="number" min="5" max="120" step="1" placeholder="—"
-               value="<?= $d['radio_rest_duration_sec'] === null ? '' : (int)$d['radio_rest_duration_sec'] ?>">
       </label>
       <button class="set-maint">Set maintenance</button>
     </div>
@@ -284,8 +274,6 @@ on('button.set-maint', async dev => {
     nightly_reboot_enable:     dev.querySelector('.nr-en').value,
     nightly_reboot_start_hour: dev.querySelector('.nr-sh').value,
     nightly_reboot_end_hour:   dev.querySelector('.nr-eh').value,
-    radio_rest_interval_sec:   dev.querySelector('.rr-int').value,
-    radio_rest_duration_sec:   dev.querySelector('.rr-dur').value,
   }), 'Saved. Takes effect on the device\'s next sync.');
 });
 

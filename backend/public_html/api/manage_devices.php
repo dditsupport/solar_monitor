@@ -55,8 +55,7 @@ case 'list':
                 m.total_readings, m.log_interval_sec,
                 m.heap_free, m.heap_largest, m.heap_min, m.heap_at,
                 m.nightly_reboot_enable, m.nightly_reboot_start_hour,
-                m.nightly_reboot_end_hour, m.radio_rest_interval_sec,
-                m.radio_rest_duration_sec
+                m.nightly_reboot_end_hour
            FROM energy_devices d
            LEFT JOIN users        u ON u.id = d.owner_user_id
            LEFT JOIN device_meta  m ON m.device_id = d.device_id
@@ -130,8 +129,6 @@ case 'set_maintenance':
     $en = $nullable('nightly_reboot_enable');
     $sh = $nullable('nightly_reboot_start_hour');
     $eh = $nullable('nightly_reboot_end_hour');
-    $ri = $nullable('radio_rest_interval_sec');
-    $rd = $nullable('radio_rest_duration_sec');
 
     // Validate to the same bounds the firmware enforces, so an out-of-range
     // value is rejected here rather than silently dropped on the device.
@@ -146,27 +143,17 @@ case 'set_maintenance':
     if ($sh !== null && ($sh < 0 || $sh > 23 || $eh < 1 || $eh > 24 || $eh <= $sh)) {
         json_response(400, ['ok' => false, 'error' => 'bad_reboot_window']);
     }
-    // 0 = periodic rest disabled; otherwise at least 10 min so a mistyped value
-    // cannot put the radio off-air on a loop.
-    if ($ri !== null && $ri !== 0 && ($ri < 600 || $ri > 86400)) {
-        json_response(400, ['ok' => false, 'error' => 'bad_rest_interval']);
-    }
-    if ($rd !== null && ($rd < 5 || $rd > 120)) {
-        json_response(400, ['ok' => false, 'error' => 'bad_rest_duration']);
-    }
 
     $pdo->prepare(
         'INSERT INTO device_meta
            (device_id, nightly_reboot_enable, nightly_reboot_start_hour,
-            nightly_reboot_end_hour, radio_rest_interval_sec, radio_rest_duration_sec)
-         VALUES (?, ?, ?, ?, ?, ?)
+            nightly_reboot_end_hour)
+         VALUES (?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            nightly_reboot_enable     = VALUES(nightly_reboot_enable),
            nightly_reboot_start_hour = VALUES(nightly_reboot_start_hour),
-           nightly_reboot_end_hour   = VALUES(nightly_reboot_end_hour),
-           radio_rest_interval_sec   = VALUES(radio_rest_interval_sec),
-           radio_rest_duration_sec   = VALUES(radio_rest_duration_sec)'
-    )->execute([$device_id, $en, $sh, $eh, $ri, $rd]);
+           nightly_reboot_end_hour   = VALUES(nightly_reboot_end_hour)'
+    )->execute([$device_id, $en, $sh, $eh]);
     json_response(200, ['ok' => true]);
 
 case 'reset_pzem':
