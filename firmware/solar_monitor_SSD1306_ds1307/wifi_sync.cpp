@@ -733,8 +733,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   // Optional: server-pushed maintenance config. Each field is independent and an
   // absent field leaves the cached value alone, so the server can push one knob
   // without restating the rest. storage:: validates and ignores nonsense, which
-  // is why a bad push cannot strand a device with its radio off or its nightly
-  // reboot mis-scheduled.
+  // is why a bad push cannot leave a device's nightly reboot mis-scheduled.
   if (rdoc.containsKey("nightly_reboot_enable") ||
       rdoc.containsKey("nightly_reboot_start_hour") ||
       rdoc.containsKey("nightly_reboot_end_hour")) {
@@ -747,18 +746,6 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     } else {
       LOG_PRINTF("[wifi] nightly reboot %02u:00-%02u:00 invalid, ignored\n",
                     (unsigned)sh, (unsigned)eh);
-    }
-  }
-  if (rdoc.containsKey("radio_rest_interval_sec") ||
-      rdoc.containsKey("radio_rest_duration_sec")) {
-    uint32_t ri = rdoc["radio_rest_interval_sec"] | storage::radio_rest_interval_sec();
-    uint32_t rd = rdoc["radio_rest_duration_sec"] | storage::radio_rest_duration_sec();
-    if (storage::set_radio_rest(ri, rd)) {
-      LOG_PRINTF("[wifi] radio rest from server: every %u s for %u s\n",
-                    (unsigned)ri, (unsigned)rd);
-    } else {
-      LOG_PRINTF("[wifi] radio rest %u/%u s invalid, ignored\n",
-                    (unsigned)ri, (unsigned)rd);
     }
   }
 
@@ -820,13 +807,13 @@ void begin() {
 bool is_radio_busy() { return s_radio_busy; }
 
 void radio_off() {
-  // The setup hotspot needs the radio; the connectivity task does not rest
+  // The setup hotspot needs the radio; the stuck-Wi-Fi reconnect is skipped
   // while it is open, and this guard keeps any other caller from killing it.
   if (setup_ap::active()) return;
   // WiFi.disconnect(true, true) drops the association and clears the stored
   // config; WIFI_OFF is what actually stops the PHY. disconnect() alone would
-  // leave the interface up and the driver free to re-associate immediately,
-  // which is not a rest.
+  // leave the interface up and the driver free to re-associate immediately
+  // onto the same stale link.
   WiFi.disconnect(true, true);
   WiFi.mode(WIFI_OFF);
   s_radio_busy = false;

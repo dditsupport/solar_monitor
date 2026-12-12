@@ -353,7 +353,7 @@ if (isset($body['heap_free'], $body['heap_largest'])) {
 // Effective log_interval_sec: device override -> global default -> 0 (= omit field)
 $st = $pdo->prepare(
     'SELECT log_interval_sec, nightly_reboot_enable, nightly_reboot_start_hour,
-            nightly_reboot_end_hour, radio_rest_interval_sec, radio_rest_duration_sec
+            nightly_reboot_end_hour
        FROM device_meta WHERE device_id = ?'
 );
 $st->execute([$device_id]);
@@ -399,12 +399,6 @@ if (isset($meta['nightly_reboot_start_hour'], $meta['nightly_reboot_end_hour'])
     && $meta['nightly_reboot_end_hour'] !== null) {
     $resp['nightly_reboot_start_hour'] = (int)$meta['nightly_reboot_start_hour'];
     $resp['nightly_reboot_end_hour']   = (int)$meta['nightly_reboot_end_hour'];
-}
-if (isset($meta['radio_rest_interval_sec']) && $meta['radio_rest_interval_sec'] !== null) {
-    $resp['radio_rest_interval_sec'] = (int)$meta['radio_rest_interval_sec'];
-}
-if (isset($meta['radio_rest_duration_sec']) && $meta['radio_rest_duration_sec'] !== null) {
-    $resp['radio_rest_duration_sec'] = (int)$meta['radio_rest_duration_sec'];
 }
 json_response(200, $resp);
 

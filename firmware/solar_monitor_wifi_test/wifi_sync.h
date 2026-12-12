@@ -62,13 +62,13 @@ bool is_associated();
 uint32_t connect_attempts();
 uint8_t last_disconnect_reason();
 
-// Periodic radio rest (see RADIO_REST_INTERVAL_SEC in config.h). radio_off()
+// Stuck-Wi-Fi reconnect (see STUCK_WIFI_REASSOC_SEC in config.h). radio_off()
 // disassociates the STA and powers the Wi-Fi PHY down; radio_on() brings the
 // interface back up in STA mode. Because the STA returns unassociated, the next
 // try_connect_known() takes the full scan + WiFi.begin() path instead of the
 // WL_CONNECTED fast path, which is the whole point: a fresh association means a
 // fresh DHCP lease and fresh DNS servers. Called only from the connectivity
-// task's rest window.
+// task.
 void radio_off();
 void radio_on();
 
