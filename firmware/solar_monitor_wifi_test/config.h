@@ -1,7 +1,7 @@
 #pragma once
 
 // ---------- Identity / build ----------
-#define FW_VERSION              "1.2.0-wifitest"
+#define FW_VERSION              "1.2.1-wifitest"
 
 // ---------- Backend ----------
 // The ingest endpoint URL is split into two parts:
@@ -162,6 +162,17 @@
 // repeat it (within 1 kWh): a genuine PZEM swap to a used meter repeats,
 // garbage does not. Drops are always accepted (Reset PZEM / swap / rollover).
 #define PZEM_JUMP_CONFIRM_READS 5
+
+// ---------- PZEM serial link recovery ----------
+// The PZEM library reads "the next 25 bytes" as the reply and never clears the
+// UART's receive buffer first. One stray byte (switching noise when the
+// inverter starts at sunrise or stops at dusk) then shifts every later reply
+// by a byte: every CRC fails, every reading fails, and the very rare shifted
+// frame that passes the CRC is garbage (the 6,170 V / 99,999 A rows). In the
+// field it lasted until the next reboot, up to 27 hours. pzem::read() now
+// empties the receive buffer before every request, and after this many failed
+// reads in a row closes and reopens Serial2 (at most once a minute).
+#define PZEM_REOPEN_AFTER_FAILS 10
 
 // ---------- Boot-loop guard ----------
 #define BOOTLOOP_WINDOW_SEC     60
