@@ -61,6 +61,36 @@ static uint8_t  s_jump_count = 0;
 static uint32_t s_rejected = 0;
 static uint32_t s_last_reject_log_ms = 0;
 
+// Failed reads in a row (no answer, or an impossible one), for the reopen
+// below, and when Serial2 was last reopened.
+static uint16_t s_link_fails = 0;
+static uint32_t s_last_reopen_ms = 0;
+
+// Throw away whatever is sitting in the UART receive buffer: a late reply or a
+// noise byte. Left there, the library would read it as the start of the next
+// reply and stay one byte out of step for good (see PZEM_REOPEN_AFTER_FAILS).
+static void drain_rx() {
+  while (Serial2.available() > 0) Serial2.read();
+}
+
+// A failed read. After PZEM_REOPEN_AFTER_FAILS of them in a row, reopen the
+// UART too: that also clears driver-side error states (framing / overflow
+// after a noise burst) that draining alone would not. What a reboot used to do,
+// without the reboot.
+static void link_failed() {
+  if (s_link_fails < 0xFFFF) s_link_fails++;
+  uint32_t now = millis();
+  if (s_link_fails >= PZEM_REOPEN_AFTER_FAILS &&
+      (s_last_reopen_ms == 0 || now - s_last_reopen_ms >= 60000UL)) {
+    s_last_reopen_ms = now ? now : 1;
+    Serial2.end();
+    delay(20);
+    Serial2.begin(PZEM_BAUD_RATE, SERIAL_8N1, PIN_PZEM_RX, PIN_PZEM_TX);
+    drain_rx();
+    LOG_PRINTF("[pzem] %u failed reads in a row - serial link reopened\n", (unsigned)s_link_fails);
+  }
+}
+
 static void note_rejected(const char *why, float v, float i, float p, float e_wh, float pf, float hz) {
   s_rejected++;
   uint32_t now = millis();
@@ -73,6 +103,9 @@ static void note_rejected(const char *why, float v, float i, float p, float e_wh
 
 bool read(PzemSample &out) {
   if (!s_pzem) return false;
+  // Start every request from an empty receive buffer, so a stray byte can
+  // never shift the replies that follow.
+  drain_rx();
   float v = s_pzem->voltage();
   float i = s_pzem->current();
   float p = s_pzem->power();
@@ -80,12 +113,14 @@ bool read(PzemSample &out) {
   float pf = s_pzem->pf();
   float f = s_pzem->frequency();
   if (isnan(v) || isnan(i) || isnan(p) || isnan(e) || isnan(pf) || isnan(f)) {
+    link_failed();
     return false;   // no answer from the PZEM
   }
   float e_wh = e * 1000.0f;  // library returns kWh
   // An answer no PZEM can give (a garbled frame) is a failed read, not a row.
   if (!plausible(v, i, p, e_wh, pf, f)) {
     note_rejected("implausible reading", v, i, p, e_wh, pf, f);
+    link_failed();   // a garbled frame: the link is out of step
     return false;
   }
   uint64_t now = time_source::monotonic_us();
@@ -103,6 +138,10 @@ bool read(PzemSample &out) {
     LOG_PRINTF("[pzem] energy %.2f -> %.2f kWh confirmed by %u readings - new counter accepted\n",
                s_last_wh / 1000.0, e_wh / 1000.0, (unsigned)s_jump_count);
   }
+  if (s_link_fails >= PZEM_REOPEN_AFTER_FAILS) {
+    LOG_PRINTF("[pzem] serial link back after %u failed reads\n", (unsigned)s_link_fails);
+  }
+  s_link_fails = 0;
   s_jump_count = 0;
   s_have_last = true;
   s_last_wh = e_wh;
