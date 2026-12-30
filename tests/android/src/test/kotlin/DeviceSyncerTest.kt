@@ -41,7 +41,7 @@ class DeviceSyncerTest {
         val cloud2 = CloudClient()
         val g2 = SolarGatt(info(3), emptyList(), csv(3, v3 = false))
         val r = DeviceSyncer(cloud2, CloudSessionStore()).syncConnected(g2)
-        assertTrue(r is DeviceSyncer.Result.Failed && "incomplete" in r.message, r.toString())
+        assertTrue(r is DeviceSyncer.Result.Failed && "Nothing was deleted" in r.message, r.toString())
         assertTrue(cloud2.posts.isEmpty())
         assertTrue(g2.acks.isEmpty())
         // unknown clock (epoch 0) -> null, not 0
@@ -144,7 +144,7 @@ class DeviceSyncerTest {
         val gatt = SolarGatt(info(40), emptyList(), csv(40)).apply { losePieceOnDumps = 99 }
         val cloud = CloudClient()
         val r = DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt)
-        assertTrue(r is DeviceSyncer.Result.Failed && "got" in r.message && "of 40 rows" in r.message, r.toString())
+        assertTrue(r is DeviceSyncer.Result.Failed && "Got only" in r.message && "of 40 rows" in r.message, r.toString())
         assertTrue(cloud.posts.isEmpty())
         assertTrue(gatt.acks.isEmpty(), "the device must keep every row")
     }
@@ -152,7 +152,7 @@ class DeviceSyncerTest {
     @Test fun `firmware 1_1_0 dump missing whole rows is caught by expected_row_count`() = runBlocking {
         val lossy = SolarGatt(info(10), emptyList(), csv(10)).apply { legacy = true; legacyLoseRow = true }
         val r = DeviceSyncer(CloudClient(), CloudSessionStore()).syncConnected(lossy)
-        assertTrue(r is DeviceSyncer.Result.Failed && "got 9 of 10 rows" in r.message, r.toString())
+        assertTrue(r is DeviceSyncer.Result.Failed && "only 9 of 10 rows" in r.message, r.toString())
         assertTrue(lossy.acks.isEmpty())
         // and a whole 1.1.0 dump still syncs
         val whole = SolarGatt(info(10), emptyList(), csv(10)).apply { legacy = true }

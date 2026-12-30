@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.viewModelScope
 import com.dangeedums.solar.SolarApp
 import com.dangeedums.solar.ble.DeviceInfoBle
+import com.dangeedums.solar.ble.LiveReadings
 import com.dangeedums.solar.ble.SolarGatt
 import com.dangeedums.solar.ble.WifiStatus
 import com.dangeedums.solar.ble.peripheralForAddress
@@ -16,7 +17,9 @@ import com.dangeedums.solar.data.DeviceStore
 import com.dangeedums.solar.sync.BulkSyncManager
 import com.dangeedums.solar.sync.DeviceSyncer
 import com.juul.kable.NotConnectedException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,11 +70,20 @@ data class DeviceDetailUi(
     val error: String? = null,
     val syncStage: SyncStage = SyncStage.Idle,
     val syncRows: Int = 0,
+    /** Progress while a sync runs; the result is a toast. */
     val syncMessage: String = "",
     val claimStage: ClaimStage = ClaimStage.Idle,
-    val claimMessage: String = "",
     val commandRunning: Boolean = false,
-    val commandMessage: String = "",
+    /** Filled only while the PZEM or RTC section is open. */
+    val live: LiveReadings? = null,
+    /** The firmware is too old to send live readings. */
+    val liveUnsupported: Boolean = false,
+    val settingRtc: Boolean = false,
+    /** One-off message for the screen to show as a toast, then clear. */
+    val toast: String? = null,
+    /** The device was erased but its cloud readings were not: too important,
+     *  and too long, for a toast. Stays until it is confirmed. */
+    val eraseWarning: String? = null,
     val eraseGate: EraseGate = EraseGate.Unknown,
     val eraseGateMessage: String = "",
 )
@@ -96,12 +108,24 @@ class DeviceDetailViewModel(
         connect()
     }
 
+    fun toastShown() {
+        _ui.value = _ui.value.copy(toast = null)
+    }
+
+    fun eraseWarningRead() {
+        _ui.value = _ui.value.copy(eraseWarning = null)
+    }
+
+    private fun toast(message: String) {
+        _ui.value = _ui.value.copy(toast = message)
+    }
+
     fun connect() {
         if (_ui.value.connState == ConnState.Connecting) return
         // A Sync-now-all pass may still be holding the radio (possibly on this
         // very device). Opening a device outranks it.
         bulkSync.cancelForUserAction()
-        _ui.value = _ui.value.copy(connState = ConnState.Connecting, error = null)
+        _ui.value = _ui.value.copy(connState = ConnState.Connecting, error = null, liveUnsupported = false)
         viewModelScope.launch {
             try {
                 withTimeout(20.seconds) { gatt.connect() }
@@ -118,7 +142,7 @@ class DeviceDetailViewModel(
                     return@launch
                 }
                 _ui.value = _ui.value.copy(connState = ConnState.Connected)
-                refreshInfo()
+                readInfoNow()
                 // Set wall time from the phone — best-effort, helps the device
                 // if its RTC is missing/dead.
                 runCatching { gatt.setWallTime(nowIso()) }
@@ -134,23 +158,73 @@ class DeviceDetailViewModel(
         }
     }
 
-    fun refreshInfo() {
-        viewModelScope.launch { readInfoNow() }
+    fun refreshInfo(announce: Boolean = true) {
+        viewModelScope.launch { if (readInfoNow() && announce) toast("Device info updated.") }
+    }
+
+    /**
+     * Refreshes [DeviceDetailUi.live] every 2 s. The screen runs this only while
+     * the PZEM or RTC section is open, and cancels it otherwise.
+     */
+    suspend fun pollLive() {
+        var failures = 0
+        try {
+            while (true) {
+                try {
+                    val live = gatt.readLive()
+                    failures = 0
+                    _ui.value = _ui.value.copy(live = live)
+                } catch (_: NoSuchElementException) {
+                    _ui.value = _ui.value.copy(liveUnsupported = true)
+                    return
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()   // the section was closed
+                    if (e is NotConnectedException || ++failures >= 3) {
+                        _ui.value = _ui.value.copy(connState = ConnState.Disconnected,
+                                                   toast = "Connection to the device lost.")
+                        viewModelScope.launch { runCatching { gatt.disconnect() } }
+                        return
+                    }
+                }
+                delay(2.seconds)
+            }
+        } finally {
+            // Never leave old values to be shown as if they were current.
+            _ui.value = _ui.value.copy(live = null)
+        }
+    }
+
+    /** Sets the device's RTC chip to the phone's time and reads it back to confirm. */
+    fun setRtc() {
+        if (_ui.value.settingRtc) return
+        _ui.value = _ui.value.copy(settingRtc = true)
+        viewModelScope.launch {
+            val live = runCatching { gatt.setRtcTime(nowIso()); gatt.readLive() }.getOrNull()
+            _ui.value = _ui.value.copy(settingRtc = false)
+            toast(when {
+                live == null -> "Couldn't set the RTC. Try again."
+                live.rtcStatus == "ok" &&
+                    live.rtcEpoch - System.currentTimeMillis() / 1000 in -3..3 ->
+                    "RTC set to phone time."
+                else -> "RTC was not set. Its chip or battery may need checking."
+            })
+        }
     }
 
     /** Suspending device-info read so callers can await it (e.g. after a sync). */
-    private suspend fun readInfoNow() {
-        runCatching { gatt.readDeviceInfo() }
+    private suspend fun readInfoNow(): Boolean {
+        val read = runCatching { gatt.readDeviceInfo() }
             .onSuccess {
                 _ui.value = _ui.value.copy(info = it, error = null)
                 persistDeviceId(it.deviceId)
             }
-            .onFailure { _ui.value = _ui.value.copy(error = "read info: ${it.message}") }
+            .onFailure { toast("Couldn't read the device. Try again.") }
         // Best-effort Wi-Fi status so the Device Info card can show
         // connected / disconnected without the user opening Configure Wi-Fi.
         runCatching { gatt.readWifiStatus() }.getOrNull()?.let {
             _ui.value = _ui.value.copy(wifi = it)
         }
+        return read.isSuccess
     }
 
     /**
@@ -185,12 +259,12 @@ class DeviceDetailViewModel(
                 val notReady = when (signIn.ensureSignedIn()) {
                     CloudSignIn.Status.SignedIn -> null
                     CloudSignIn.Status.NeedsSignIn ->
-                        "Sign in on the Cloud tab (with \"Remember me\") first. Nothing was read from the device."
+                        "Sign in on the Cloud tab first. Nothing was read from the device."
                     CloudSignIn.Status.Unreachable ->
-                        "Can't reach the server - check the internet connection. Nothing was read from the device."
+                        "Can't reach the server. Nothing was read from the device."
                 }
                 if (notReady != null) {
-                    _ui.value = _ui.value.copy(syncStage = SyncStage.Failed, syncMessage = notReady)
+                    _ui.value = _ui.value.copy(syncStage = SyncStage.Failed, toast = notReady)
                     return@launch
                 }
                 _ui.value = _ui.value.copy(syncMessage = "Subscribing to data stream…")
@@ -219,28 +293,28 @@ class DeviceDetailViewModel(
                         _ui.value = _ui.value.copy(
                             syncStage = SyncStage.Done,
                             syncRows = result.rows,
-                            syncMessage = "Synced ${result.rows} row(s).",
+                            toast = "Synced ${result.rows} row(s).",
                         )
                     }
                     DeviceSyncer.Result.NothingPending ->
                         _ui.value = _ui.value.copy(
                             syncStage = SyncStage.Done,
-                            syncMessage = "Nothing to sync.",
+                            toast = "Nothing to sync.",
                         )
                     is DeviceSyncer.Result.Failed ->
                         _ui.value = _ui.value.copy(
                             syncStage = SyncStage.Failed,
-                            syncMessage = result.message,
+                            toast = result.message,
                         )
                 }
             } catch (t: Throwable) {
                 _ui.value = if (t is NotConnectedException) {
                     _ui.value.copy(syncStage = SyncStage.Failed,
-                                   syncMessage = "Connection lost.",
+                                   toast = "Connection to the device lost.",
                                    connState = ConnState.Disconnected)
                 } else {
                     _ui.value.copy(syncStage = SyncStage.Failed,
-                                   syncMessage = t.message ?: "sync failed")
+                                   toast = t.message ?: "Sync failed. Try again.")
                 }
             }
         }
@@ -258,7 +332,7 @@ class DeviceDetailViewModel(
         if (deviceId.isNullOrBlank()) {
             _ui.value = _ui.value.copy(
                 claimStage = ClaimStage.Failed,
-                claimMessage = "Read device info first.",
+                toast = "Read device info first.",
             )
             return
         }
@@ -266,10 +340,7 @@ class DeviceDetailViewModel(
         // session cookie is still alive. If the session is genuinely dead the
         // server will respond 401 and we surface that as a friendly message
         // in the onSuccess block below.
-        _ui.value = _ui.value.copy(
-            claimStage = ClaimStage.Submitting,
-            claimMessage = "Registering $deviceId…",
-        )
+        _ui.value = _ui.value.copy(claimStage = ClaimStage.Submitting)
         viewModelScope.launch {
             runCatching {
                 cloud.claimDevice(
@@ -282,41 +353,40 @@ class DeviceDetailViewModel(
                 _ui.value = when {
                     resp.ok -> _ui.value.copy(
                         claimStage = ClaimStage.Done,
-                        claimMessage = if (resp.created) "Registered & bound to your account."
+                        toast = if (resp.created) "Registered & bound to your account."
                                        else "Updated & bound to your account.",
                     )
                     resp.error == "login_required" || resp.error == "unauthorized" ->
                         _ui.value.copy(
                             claimStage = ClaimStage.Failed,
-                            claimMessage = "Sign in on the Cloud tab first, then try again.",
+                            toast = "Sign in on the Cloud tab first, then try again.",
                         )
                     resp.error == "bad_csrf" ->
                         _ui.value.copy(
                             claimStage = ClaimStage.Failed,
-                            claimMessage = "Session expired. Sign out & in on the Cloud tab, then retry.",
+                            toast = "Session expired. Sign out and in on the Cloud tab, then retry.",
                         )
                     resp.error == "device_owned_by_other_user" ->
                         _ui.value.copy(
                             claimStage = ClaimStage.Failed,
-                            claimMessage = "This device is registered to another account. " +
-                                           "Ask an admin to move it to yours.",
+                            toast = "This device belongs to another account. Ask an admin to move it.",
                         )
                     else -> _ui.value.copy(
                         claimStage = ClaimStage.Failed,
-                        claimMessage = resp.error ?: "claim failed",
+                        toast = "Not registered: ${resp.error ?: "unknown error"}",
                     )
                 }
             }.onFailure {
                 _ui.value = _ui.value.copy(
                     claimStage = ClaimStage.Failed,
-                    claimMessage = it.message ?: "network error",
+                    toast = "Not registered. Check the internet connection.",
                 )
             }
         }
     }
 
     fun resetClaimState() {
-        _ui.value = _ui.value.copy(claimStage = ClaimStage.Idle, claimMessage = "")
+        _ui.value = _ui.value.copy(claimStage = ClaimStage.Idle)
     }
 
     /**
@@ -326,14 +396,14 @@ class DeviceDetailViewModel(
      * Today/session totals self-heal once the counter rolls backward.
      */
     fun resetPzemEnergy() {
-        _ui.value = _ui.value.copy(commandRunning = true, commandMessage = "Resetting energy counter…")
+        _ui.value = _ui.value.copy(commandRunning = true)
         viewModelScope.launch {
             runCatching { gatt.resetPzemEnergy() }
                 .onSuccess { r ->
                     _ui.value = _ui.value.copy(
                         commandRunning = false,
-                        commandMessage = if (r.ok) "Energy counter reset requested — applies within a second."
-                                         else "Reset failed: ${r.error ?: "unknown error"}",
+                        toast = if (r.ok) "Energy meter reset to 0."
+                                else "Reset failed: ${r.error ?: "unknown error"}",
                     )
                     if (r.ok) {
                         delay(1500.milliseconds)
@@ -343,7 +413,7 @@ class DeviceDetailViewModel(
                 .onFailure {
                     _ui.value = _ui.value.copy(
                         commandRunning = false,
-                        commandMessage = "Reset failed: ${it.message ?: "network error"}",
+                        toast = "Reset failed. Couldn't reach the device.",
                     )
                 }
         }
@@ -363,7 +433,7 @@ class DeviceDetailViewModel(
      */
     fun eraseNvs() {
         val deviceId = _ui.value.info?.deviceId
-        _ui.value = _ui.value.copy(commandRunning = true, commandMessage = "Checking cloud sign-in…")
+        _ui.value = _ui.value.copy(commandRunning = true)
         viewModelScope.launch {
             // Preflight. A session can lapse between opening this screen and
             // confirming the dialog, and the wipe can't be taken back once the
@@ -373,17 +443,17 @@ class DeviceDetailViewModel(
             if (!gate.permitsErase) {
                 _ui.value = _ui.value.copy(
                     commandRunning = false,
-                    commandMessage = "Erase cancelled — ${eraseGateText(gate)}",
+                    // The reason is shown under the button.
+                    toast = "Erase cancelled. Nothing was erased.",
                 )
                 return@launch
             }
-            _ui.value = _ui.value.copy(commandMessage = "Requesting device data erase…")
             runCatching { gatt.eraseNvs() }
                 .onSuccess { r ->
                     if (!r.ok) {
                         _ui.value = _ui.value.copy(
                             commandRunning = false,
-                            commandMessage = "Erase failed: ${r.error ?: "unknown error"}",
+                            toast = "Erase failed: ${r.error ?: "unknown error"}",
                         )
                         return@onSuccess
                     }
@@ -391,18 +461,19 @@ class DeviceDetailViewModel(
                     // the server keys readings on (device_id, seq) — stale rows
                     // would shadow every new reading and get it silently dropped.
                     // Clear them so both sides start from the same clean slate.
-                    val cloudNote = clearCloudData(deviceId)
+                    val cloudProblem = clearCloudData(deviceId)
                     _ui.value = _ui.value.copy(
                         commandRunning = false,
-                        commandMessage = "Erase requested. The device will wipe its data and reboot — " +
-                            "reconnect and reconfigure Wi-Fi afterward. $cloudNote",
+                        toast = "Erased. The device is restarting; set up its Wi-Fi again."
+                            .takeIf { cloudProblem == null },
+                        eraseWarning = cloudProblem?.let { "The device was erased and is restarting. $it" },
                         connState = ConnState.Disconnected,
                     )
                 }
                 .onFailure {
                     _ui.value = _ui.value.copy(
                         commandRunning = false,
-                        commandMessage = "Erase request failed: ${it.message ?: "network error"}",
+                        toast = "Erase failed. Couldn't reach the device.",
                     )
                 }
         }
@@ -469,7 +540,7 @@ class DeviceDetailViewModel(
             "so its cloud readings have to be cleared at the same time."
         EraseGate.NotLinked     ->
             "This device isn't linked to your account, so its cloud readings can't be cleared " +
-            "from here. Use \"Register with cloud\" above to claim it, or ask an admin to " +
+            "from here. Use \"Register with cloud\" to claim it, or ask an admin to " +
             "assign it to you."
         EraseGate.Unreachable   ->
             "Can't reach the server to check your sign-in. Reconnect and try again."
@@ -483,16 +554,18 @@ class DeviceDetailViewModel(
      * here is precisely the state the preflight exists to prevent — stale rows
      * shadowing every reading the device posts next. Retried a few times before
      * being reported, and reported loudly when it still doesn't land.
+     *
+     * @return what went wrong, or null when no old rows are left in the cloud
      */
-    private suspend fun clearCloudData(deviceId: String?): String {
+    private suspend fun clearCloudData(deviceId: String?): String? {
         if (deviceId.isNullOrBlank()) {
             return "Cloud readings were left alone (device ID unknown — open the device and retry)."
         }
         var last = ""
         repeat(CLOUD_CLEAR_ATTEMPTS) { attempt ->
             val outcome = attemptCloudClear(deviceId)
-            if (outcome.settled) return outcome.message
-            last = outcome.message
+            if (outcome.settled) return outcome.problem
+            last = outcome.problem.orEmpty()
             if (attempt < CLOUD_CLEAR_ATTEMPTS - 1) {
                 delay(1500.milliseconds * (attempt + 1))
             }
@@ -502,21 +575,19 @@ class DeviceDetailViewModel(
     }
 
     /** [settled] marks an outcome no retry can improve on: done, or refused for good. */
-    private data class CloudClearOutcome(val message: String, val settled: Boolean)
+    private data class CloudClearOutcome(val problem: String?, val settled: Boolean)
 
     private suspend fun attemptCloudClear(deviceId: String): CloudClearOutcome =
         runCatching { cloud.resetDeviceData(deviceId) }.fold(
             onSuccess = { r ->
                 when {
-                    r.ok -> CloudClearOutcome(
-                        "Cleared ${r.rowsDeleted} cloud reading(s) for this device.", true)
+                    r.ok -> CloudClearOutcome(null, true)
                     r.error == "login_required" || r.error == "unauthorized" -> CloudClearOutcome(
                         "Cloud readings were NOT cleared — your session expired mid-erase. " +
                         "Sign in on the Cloud tab, then use Erase again.", true)
                     r.error == "not_your_device" -> CloudClearOutcome(
                         "Cloud readings were NOT cleared — this device belongs to another account.", true)
-                    r.error == "unknown_device" -> CloudClearOutcome(
-                        "No cloud readings to clear (device isn't registered).", true)
+                    r.error == "unknown_device" -> CloudClearOutcome(null, true)   // never uploaded: nothing to clear
                     else -> CloudClearOutcome(
                         "Cloud readings were NOT cleared: ${r.error ?: "unknown error"}.", false)
                 }

@@ -27,6 +27,7 @@ private val SERVER_CONFIG_CHAR  = solarChar(BleUuids.SERVER_CONFIG)
 private val AUTH_CHALLENGE_CHAR = solarChar(BleUuids.AUTH_CHALLENGE)
 private val AUTH_RESPONSE_CHAR  = solarChar(BleUuids.AUTH_RESPONSE)
 private val DEVICE_COMMAND_CHAR = solarChar(BleUuids.DEVICE_COMMAND)
+private val LIVE_CHAR           = solarChar(BleUuids.LIVE_READINGS)
 private val COMMAND_RESULT_CHAR = solarChar(BleUuids.COMMAND_RESULT)
 
 /**
@@ -108,6 +109,13 @@ class SolarGatt(
         peripheral.write(SET_WALL_TIME_CHAR, iso8601.toByteArray(), WriteType.WithResponse)
     }
 
+    /** Also sets the RTC chip, even if it is already running. */
+    suspend fun setRtcTime(iso8601: String) = setWallTime("rtc:$iso8601")
+
+    /** Throws [NoSuchElementException] on firmware older than 1.3.0. */
+    suspend fun readLive(): LiveReadings =
+        json.decodeFromString(LiveReadings.serializer(), peripheral.read(LIVE_CHAR).decodeToString())
+
     /** {"ssid":"...","password":"..."} or {"action":"scan"} */
     suspend fun writeWifiConfig(payload: String) {
         peripheral.write(WIFI_CONFIG_CHAR, payload.toByteArray(), WriteType.WithResponse)
@@ -118,7 +126,7 @@ class SolarGatt(
         peripheral.write(SERVER_CONFIG_CHAR, payload.toByteArray(), WriteType.WithResponse)
     }
 
-    /** Highest seq the server has acknowledged. ESP32 truncates /log.csv up to it. */
+    /** Highest seq the server has acknowledged. The device deletes its rows up to it. */
     suspend fun writeSyncAck(seq: Long) {
         peripheral.write(SYNC_ACK_CHAR, seq.toString().toByteArray(), WriteType.WithResponse)
     }

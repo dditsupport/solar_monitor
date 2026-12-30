@@ -22,7 +22,7 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * The BLE-relay upload for a single device: pull every buffered row off the
  * ESP32 over GATT, POST it to the cloud, then ACK the highest accepted seq
- * back so the firmware truncates /log.csv.
+ * back so the firmware deletes them.
  *
  * Shared by the per-device "Sync now" button on the detail screen and by
  * [BulkSyncManager]'s all-devices pass, so both behave identically — including
@@ -99,8 +99,7 @@ class DeviceSyncer(
         if (!dump.isComplete(info.expectedRowCount)) {
             val expected = dump.declaredRows ?: info.expectedRowCount
             return Result.Failed(
-                "Bluetooth transfer incomplete (got ${dump.rows.size} of $expected rows). " +
-                "Nothing was deleted from the device; tap Sync again."
+                "Got only ${dump.rows.size} of $expected rows. Nothing was deleted; tap Sync again."
             )
         }
 
@@ -170,7 +169,7 @@ class DeviceSyncer(
         onProgress(Progress.Acking(acked))
         gatt.writeSyncAck(acked)
         _uploaded.tryEmit(info.deviceId)
-        // Give the firmware a moment to act on the ACK (truncate /log.csv and
+        // Give the firmware a moment to act on the ACK (delete the rows and
         // recompute unsynced_count). Reading Device Info immediately would race
         // and still report the pre-ACK count.
         delay(ACK_SETTLE)
@@ -269,7 +268,7 @@ class DeviceSyncer(
         val STREAM_TIME_PER_ROW = 25.milliseconds
         const val UPLOAD_CHUNK_ROWS = 500
         // The firmware applies an ACK on its next 1 Hz connectivity tick, then
-        // rewrites /log.csv; wait past both before re-reading unsynced_count.
+        // rewrites its log; wait past both before re-reading unsynced_count.
         val ACK_SETTLE = 2_500.milliseconds
     }
 }

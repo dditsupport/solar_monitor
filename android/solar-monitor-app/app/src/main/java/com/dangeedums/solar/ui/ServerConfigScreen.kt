@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,8 +43,7 @@ fun ServerConfigScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
     var host by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    var saved by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     LaunchedEffect(ui.info?.ingestHost) {
         ui.info?.ingestHost?.let { if (host.isBlank()) host = it }
@@ -71,7 +71,7 @@ fun ServerConfigScreen(
 
         OutlinedTextField(
             value = host,
-            onValueChange = { host = it; saved = null; error = null },
+            onValueChange = { host = it },
             label = { Text("Host (e.g. https://solar.aromen.biz)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -88,19 +88,12 @@ fun ServerConfigScreen(
                         // {"host":"<value>"}
                         val body = buildJsonObject { put("host", host.trim()) }.toString()
                         gatt.writeServerConfig(body)
-                        vm.refreshInfo()
-                        saved = host.trim()
-                    }.onFailure { error = it.message }
+                        vm.refreshInfo(announce = false)
+                        showToast(context, "Backend host saved to the device.")
+                    }.onFailure { showToast(context, "Couldn't save the backend host. Try again.") }
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Save to device") }
-
-        saved?.let {
-            Text("Saved: $it", color = MaterialTheme.colorScheme.primary)
-        }
-        error?.let {
-            Text("Error: $it", color = MaterialTheme.colorScheme.error)
-        }
     }
 }

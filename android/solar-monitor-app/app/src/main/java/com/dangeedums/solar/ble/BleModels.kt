@@ -30,6 +30,32 @@ data class DeviceInfoBle(
     @SerialName("log_interval_sec")   val logIntervalSec: Int = 900,
 )
 
+/**
+ * Live Readings characteristic (firmware 1.3.0 and newer). The PZEM values are
+ * null until the device has had one good read; [ageSec] says how old they are.
+ * Keep in sync with build_live_json() in firmware/ble_service.cpp.
+ */
+@Serializable
+data class LiveReadings(
+    /** "ok" | "no_response" | "sensor_fault" | "unknown" */
+    @SerialName("pzem")      val pzemStatus: String = "unknown",
+    @SerialName("v")         val volts: Double? = null,
+    @SerialName("i")         val amps: Double? = null,
+    @SerialName("w")         val watts: Double? = null,
+    @SerialName("wh")        val wattHours: Double? = null,
+    @SerialName("pf")        val powerFactor: Double? = null,
+    @SerialName("hz")        val hertz: Double? = null,
+    @SerialName("age")       val ageSec: Long? = null,
+    /** Coin cell of the RTC; null until measured. */
+    @SerialName("coin_v")    val coinCellV: Double? = null,
+    /** "ok" | "not_found" | "stopped" | "bad_time" */
+    @SerialName("rtc")       val rtcStatus: String = "",
+    /** The RTC chip's own time (UTC), 0 if it can't be read. */
+    @SerialName("rtc_epoch") val rtcEpoch: Long = 0,
+) {
+    val pzemOk: Boolean get() = pzemStatus == "ok" && volts != null
+}
+
 @Serializable
 data class BootRecord(
     @SerialName("boot_id")      val bootId: Int,
