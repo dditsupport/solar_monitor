@@ -1,4 +1,4 @@
-// Solar AC-Side Power Monitor — ESP32 firmware (v1.0.0)
+// Solar AC-Side Power Monitor — ESP32 firmware (version: FW_VERSION in config.h)
 //
 // Sketch entry point. Sets up the brownout detector, mounts storage, then
 // spawns two pinned FreeRTOS tasks: SamplingTask on core 0 (PZEM) and
@@ -15,6 +15,32 @@
 // checks that they stay identical).
 //
 // See docs/PINOUT.md for wiring and docs/PROVISIONING.md for setup steps.
+//
+// ---------------- BUILD SETUP ----------------
+// Built with           : arduino-cli 1.6.1; Arduino IDE 2.3.x works the same
+// Board package        : esp32 by Espressif Systems 3.3.12
+// Libraries            : ArduinoJson 7.4.3 (Benoit Blanchon)
+//  (all in               NimBLE-Arduino 2.5.0 (h2zero), must be 2.x
+//   firmware/            PZEM004Tv30 1.2.1 (Jakub Mandula)
+//   libraries.zip)       RTClib 2.1.4 (Adafruit), needs Adafruit BusIO 1.17.4
+//                        U8g2 2.36.19 (olikraus), OLED variants only
+// Hardware             : ESP32-WROOM DevKit V1, 4 MB flash
+// Tools menu
+//   Board              : ESP32 Dev Module
+//   CPU Frequency      : 240MHz (WiFi/BT)
+//   Flash Size         : 4MB (32Mb)
+//   Partition Scheme   : No OTA (2MB APP/2MB SPIFFS). Only used for the size
+//                        shown after compiling: partitions.csv in this folder
+//                        sets the real layout, 2 app slots of 1664 KB + 640 KB
+//                        for unsent readings
+//   Erase All Flash    : Disabled (Enabled wipes the settings and unsent readings)
+// Size limit           : 1703936 bytes, one app slot (1.3.0 uses about 1.55 MB)
+//
+// Updating a device    : over Wi-Fi from the website, Devices page (see ota.h).
+//   A device that still has 1.2.x or older needs one USB upload first. That
+//   changes the layout and erases unsent readings, so sync it before.
+//   For the website, use Sketch > Export Compiled Binary, file *.ino.bin.
+// ---------------------------------------------
 
 #include "config.h"
 #include "shared_state.h"
@@ -29,6 +55,7 @@
 #include "led.h"
 #include "button.h"
 #include "setup_ap.h"
+#include "ota.h"
 #include "rtc.h"
 
 #include <esp_task_wdt.h>
@@ -72,6 +99,7 @@ void setup() {
     LOG_PRINTLN("[fatal] storage mount failed; check flash");
     while (true) delay(1000);
   }
+  ota::begin();
   // Factory erase by button: RESET, then hold BOOT 3 s within 5 s of reset.
   // Needs storage mounted; blocks only until the window has passed.
   button::boot_window(nullptr);
@@ -361,6 +389,7 @@ static void sampling_task(void *) {
     if (state_lock()) {
       if (ok) {
         g_state.latest = sample;
+        g_state.latest_ms = millis();
         g_state.total_kwh = total_kwh;
         g_state.session_kwh = session_kwh;
         g_state.today_kwh = today_kwh;
@@ -474,9 +503,11 @@ static void connectivity_task(void *) {
       if (periodic_due || triggered) {
         first_cycle = false;
         last_wifi_us = now_us;
-        wifi_sync::run_cycle();
+        if (wifi_sync::run_cycle()) ota::run();
       }
     }
+
+    ota::tick();   // back to the old version if a new one cannot upload
 
     // ---- Stuck-watchdog soft reboots ---------------------------------------
     // Independent of the 30 s task WDT — these catch the subtler case where
@@ -565,7 +596,8 @@ static void connectivity_task(void *) {
 #if HEAP_LOW_REBOOT_CYCLES > 0
     {
       uint32_t low_cycles = wifi_sync::consecutive_low_heap_cycles();
-      if (low_cycles >= HEAP_LOW_REBOOT_CYCLES) {
+      // Not while a new version is on trial: a restart would undo the update.
+      if (low_cycles >= HEAP_LOW_REBOOT_CYCLES && !ota::unconfirmed()) {
         LOG_PRINTF("[health] heap watchdog: %u consecutive low-heap cycles "
                    "(free=%u largest=%u), restarting\n",
                    (unsigned)low_cycles,
@@ -581,7 +613,7 @@ static void connectivity_task(void *) {
     // A planned restart in the small hours, so the device starts each day on a
     // fresh heap and fresh radio stacks. See the block on NIGHTLY_REBOOT_ENABLE
     // in config.h for why this is worth doing and what it costs.
-    if (storage::nightly_reboot_enabled()) {
+    if (storage::nightly_reboot_enabled() && !ota::unconfirmed()) {
       uint32_t up_sec = (uint32_t)(time_source::monotonic_us() / 1000000ULL);
       uint32_t today  = time_source::local_day_number();   // 0 = clock unknown
       if (today != 0 && time_source::wall_clock_known() &&

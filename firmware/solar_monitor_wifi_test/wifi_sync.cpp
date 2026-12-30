@@ -8,6 +8,7 @@
 #include "led.h"
 #include "setup_ap.h"
 #include "pzem.h"
+#include "ota.h"
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -417,6 +418,10 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   StaticJsonDocument<16384> doc;
   doc["device_id"] = identity::device_id();
   doc["fw_version"] = identity::fw_version();
+  // For updates over Wi-Fi: which file fits this board, and how the last one went.
+  doc["fw_variant"] = FW_VARIANT;
+  doc["ota_slot"] = ota::slot_bytes();
+  if (ota::result()[0]) doc["ota_result"] = ota::result();
   doc["sync_wall_time"] = time_source::iso8601_now();
   doc["current_boot_id"] = storage::boot_id();
   doc["current_boot_uptime_sec"] = (uint32_t)(time_source::monotonic_us() / 1000000ULL);
@@ -696,6 +701,8 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   out_acked_seq = acked;
   s_last_successful_post_us = time_source::monotonic_us();
   s_report_cmd_done = false;   // this POST carried cmd_done
+  ota::on_upload_ok();
+  ota::offer(rdoc["ota"] | "");   // installed after this cycle, by ota::run()
 
   // Optional: a queued command from the web Devices page, {"id":N,"name":...}.
   // Carried out once per id (remembered in NVS, so a repeated reply or a

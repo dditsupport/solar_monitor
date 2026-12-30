@@ -57,6 +57,12 @@ CREATE TABLE IF NOT EXISTS energy_devices (
 CREATE TABLE IF NOT EXISTS device_meta (
   device_id        VARCHAR(32)  PRIMARY KEY,
   fw_version       VARCHAR(16)  NULL,
+  -- Firmware updates over Wi-Fi, see migration 013.
+  fw_variant       VARCHAR(24)  NULL,
+  ota_slot         INT UNSIGNED NULL,
+  ota_version      VARCHAR(24)  NULL,
+  ota_result       VARCHAR(40)  NULL,
+  ota_at           DATETIME     NULL,
   last_sync_at     TIMESTAMP    NULL,
   last_seq         BIGINT UNSIGNED NOT NULL DEFAULT 0,
   last_boot_id     INT UNSIGNED  NOT NULL DEFAULT 0,

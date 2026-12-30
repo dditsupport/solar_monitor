@@ -3,7 +3,8 @@
 # server. Nothing touches the real database.
 #
 # Needs: mariadb-server (mariadbd, mariadb-install-db), php with pdo_mysql,
-# python3. The dashboard suite also needs node + playwright (set PLAYWRIGHT to
+# python3. The firmware-update suite also needs g++ and libmbedtls-dev, and is
+# skipped without them. The dashboard suite also needs node + playwright (set PLAYWRIGHT to
 # its module path if it is not resolvable) and is skipped without them.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -51,6 +52,24 @@ sleep 1
 status=0
 echo "== API scenarios"
 python3 "$HERE/api_test.py" || status=1
+
+# The device side is the real ota.cpp, built for this PC with the test's token.
+if echo '#include <mbedtls/md.h>' | g++ -E -x c++ - >/dev/null 2>&1; then
+  echo "== firmware update: ota.cpp against api/firmware.php"
+  F="$ROOT/firmware/solar_monitor_ds1307"; O="$WORK/ota"; mkdir -p "$O"
+  cp "$F"/{ota.cpp,ota.h,identity.h,storage.h,time_source.h,setup_ap.h,ble_service.h} \
+     "$ROOT"/tests/firmware/{fake_flash.h,ota_test.cpp} "$O/"
+  sed -E 's/^(#define DEVICE_TOKEN +).*/\1"testtoken"/; s/^(#define FW_VERSION +).*/\1"1.3.0"/' "$F/config.h" > "$O/config.h"
+  mkdir -p "$O/freertos"
+  for h in Arduino.h WiFi.h WiFiClientSecure.h HTTPClient.h Preferences.h Update.h log_serial.h freertos/FreeRTOS.h \
+           esp_heap_caps.h esp_ota_ops.h esp_random.h esp_task_wdt.h; do echo '#include "fake_flash.h"' > "$O/$h"; done
+  g++ -std=gnu++20 -O1 -Wall -Wextra -Werror -Wno-unused-function -Wno-deprecated-declarations \
+      -I"$O" -o "$O/t" "$O/ota_test.cpp" -lmbedcrypto
+  OTA_BIN="$O/t" SM_WORK="$WORK" SM_SCHEMA_013="$ROOT/backend/migrations/013_firmware_update.sql" \
+    python3 "$HERE/ota_test.py" || status=1
+else
+  echo "== firmware update SKIPPED (needs g++ and libmbedtls-dev)"
+fi
 
 if node -e "require(process.env.PLAYWRIGHT || 'playwright')" 2>/dev/null; then
   echo "== dashboard scenarios"

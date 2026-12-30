@@ -1,5 +1,5 @@
-// The parts of Arduino, LittleFS and Preferences (NVS) that storage.cpp uses,
-// for running it on a PC (storage_test.cpp). Files live in a real folder, so
+// The parts of Arduino, LittleFS and Preferences (NVS) that storage.cpp and
+// ota.cpp use, for running them on a PC (storage_test.cpp, ota_test.cpp). Files live in a real folder, so
 // they survive a "power cut": the test process ending inside flash operation
 // number g_cut_at. As on the device, a file changes only at flush()/close(), a
 // rename happens in one step, a full disk shows as a file that did not grow,
@@ -57,6 +57,11 @@ class String {
   size_t length() const { return s_.size(); }
   bool isEmpty() const { return s_.empty(); }
   unsigned char concat(const char *c) { s_ += c; return 1; }
+  bool startsWith(const char *p) const { return s_.rfind(p, 0) == 0; }
+  bool endsWith(const char *p) const { return s_.ends_with(p); }
+  void remove(unsigned i) { s_.resize(i); }
+  bool operator==(const char *o) const { return s_ == o; }
+  String operator+(const char *o) const { return String((s_ + o).c_str()); }
  private:
   std::string s_;
 };
@@ -158,6 +163,7 @@ inline void FileImpl::commit() {
 class Preferences {   // one file per key
  public:
   bool begin(const char *ns, bool) { ns_ = ns; return true; }
+  void end() {}
   bool isKey(const char *k) { return sfs::exists(path(k)); }
   bool remove(const char *k) { return atomic_op([&] { sfs::remove(path(k)); }); }
   void clear() {}

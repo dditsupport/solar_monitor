@@ -2,6 +2,9 @@
 
 // ---------- Identity / build ----------
 #define FW_VERSION              "1.3.0"
+// Hardware variant. The website keeps one update file per variant and offers a
+// device only its own; backend api/_fw.php lists the same names.
+#define FW_VARIANT              "ssd1306_ds1307"
 
 // ---------- Backend ----------
 // The ingest endpoint URL is split into two parts:
@@ -17,6 +20,7 @@
 // from the companion app — no reflash needed.
 #define INGEST_HOST_DEFAULT     "https://solar.aromen.biz"
 #define INGEST_PATH             "/api/ingest.php"
+#define FIRMWARE_PATH           "/api/firmware.php"   // update download, see ota.h
 #define DEVICE_TOKEN            "hs2AfGYZqZSFbb_rp-t3zy_I_rXb5TJISpn6Okih4pg"
 
 // ---------- Wi-Fi (optional bench-test fallback) ----------
@@ -108,6 +112,12 @@
 // Also fires once on first Wi-Fi cycle after boot, so a fresh device picks
 // up server-side cadence within seconds of getting online.
 #define CONFIG_HEARTBEAT_SEC    3600
+
+// ---------- Firmware update over Wi-Fi (ota.h) ----------
+#define OTA_CONFIRM_SEC         900       // a new version must upload once within this, or the old one returns
+#define OTA_RETRY_SEC           1800      // wait after a failed download
+#define OTA_STALL_MS            20000     // give up when no data arrives for this long (task WDT: 30 s)
+#define OTA_MAX_MS              600000    // give up on a very slow download
 
 // ---------- Storage ----------
 // Rows per POST. Deliberately small. Each row costs ~100 B of request body AND
@@ -452,6 +462,7 @@
 #define BLE_UUID_AUTH_RESPONSE  "257b8e6b-5ae7-44e8-a327-d6712a2f87aa"
 #define BLE_UUID_DEVICE_COMMAND "8ef37e91-b324-47bf-bfa6-961b435fde4a"
 #define BLE_UUID_COMMAND_RESULT "9ee9aca6-e6b8-4744-a3c6-677b60775bf5"
+#define BLE_UUID_LIVE_READINGS  "289b2d0d-1c04-4f2c-884c-45588ff4a0c1"
 
 // ---------- BLE authentication (challenge-response) ----------
 // We can no longer leave BLE open: anyone in range could otherwise read the

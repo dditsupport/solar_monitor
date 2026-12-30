@@ -80,12 +80,12 @@ done
 for v in solar_monitor_SSD1306_ds3231 solar_monitor_SSD1306_ds1307; do
   for f in "$ROOT/firmware/solar_monitor_ds1307"/*; do
     b=$(basename "$f")
-    case "$b" in config.h|rtc.cpp|rtc.h|*.ino) continue ;; esac
+    case "$b" in config.h|rtc.cpp|*.ino) continue ;; esac
     cmp -s "$f" "$ROOT/firmware/$v/$b" || { echo "FAIL $v/$b differs from solar_monitor_ds1307"; status=1; }
   done
 done
 # The Wi-Fi test build is a copy of solar_monitor_ds1307 with fake pzem / rtc /
-# coin_cell and its own .ino, config.h (FW_VERSION) and identity.cpp (test-
+# coin_cell and its own .ino, config.h (FW_VERSION, FW_VARIANT) and identity.cpp (test-
 # prefix). Everything else must stay identical, or the test build would be
 # testing old code.
 REAL="$ROOT/firmware/solar_monitor_ds1307"; TEST="$ROOT/firmware/solar_monitor_wifi_test"
@@ -96,9 +96,9 @@ for f in "$REAL"/*; do
   esac
   cmp -s "$f" "$TEST/$b" || { echo "FAIL copy $b from solar_monitor_ds1307 into solar_monitor_wifi_test"; status=1; }
 done
-# config.h may differ only in FW_VERSION.
-if [ "$(diff <(grep -v '^#define FW_VERSION' "$REAL/config.h") <(grep -v '^#define FW_VERSION' "$TEST/config.h"))" != "" ]; then
-  echo "FAIL solar_monitor_wifi_test/config.h differs from solar_monitor_ds1307's beyond FW_VERSION"; status=1
+# config.h may differ only in FW_VERSION and FW_VARIANT.
+if [ "$(diff <(grep -Ev '^#define FW_(VERSION|VARIANT)' "$REAL/config.h") <(grep -Ev '^#define FW_(VERSION|VARIANT)' "$TEST/config.h"))" != "" ]; then
+  echo "FAIL solar_monitor_wifi_test/config.h differs from solar_monitor_ds1307's beyond FW_VERSION / FW_VARIANT"; status=1
 fi
 echo "== wifi test build: in step with solar_monitor_ds1307"
 

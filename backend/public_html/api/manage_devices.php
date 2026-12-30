@@ -14,12 +14,18 @@
 //                            next Wi-Fi sync (device_commands; ingest.php sends
 //                            it, the firmware confirms with cmd_done). Once
 //                            per device while one is pending.
+//   action=update_firmware-> admin only: install the uploaded firmware of this
+//                            device's variant on its next Wi-Fi sync
+//   action=cancel_update  -> admin only: take that back
+//   action=upload_firmware-> admin only, no device_id: store a .bin (field
+//                            "file") as its variant's current firmware
 //   action=delete         -> delete device + all its records in the cloud
 //                            (cascades). Cloud only: the device keeps running
 //                            and re-registers, unowned, on its next sync.
 
 declare(strict_types=1);
 require_once __DIR__ . '/_db.php';
+require_once __DIR__ . '/_fw.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     json_response(405, ['ok' => false, 'error' => 'method_not_allowed']);
@@ -31,9 +37,16 @@ $pdo      = db();
 $action   = (string)($_POST['action'] ?? '');
 $is_admin = !empty($user['is_admin']);
 
-// Every action but list names a device: it must exist, and a non-admin must
+// Firmware runs on the hardware at somebody's site: a bad file can take every
+// device of a variant offline, so owners see the update state but only admins
+// upload and start updates.
+if (in_array($action, ['upload_firmware', 'update_firmware', 'cancel_update'], true) && !$is_admin) {
+    json_response(403, ['ok' => false, 'error' => 'admin_only']);
+}
+
+// Every action but list and upload_firmware names a device: it must exist, and a non-admin must
 // own it. Checked once here so no action can forget it.
-if ($action !== 'list') {
+if ($action !== 'list' && $action !== 'upload_firmware') {
     $device_id = (string)($_POST['device_id'] ?? '');
     if ($device_id === '') json_response(400, ['ok' => false, 'error' => 'bad_input']);
     $st = $pdo->prepare('SELECT owner_user_id FROM energy_devices WHERE device_id = ?');
@@ -172,6 +185,53 @@ case 'reset_pzem':
         json_response(500, ['ok' => false, 'error' => 'run_migration_010']);
     }
     json_response(200, ['ok' => true, 'pending' => true]);
+
+case 'upload_firmware':
+    $f   = $_FILES['file'] ?? null;
+    $err = is_array($f) ? $f['error'] : UPLOAD_ERR_NO_FILE;
+    if (is_array($err) || $err === UPLOAD_ERR_NO_FILE) {
+        json_response(400, ['ok' => false, 'error' => 'no_file']);
+    }
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+        json_response(400, ['ok' => false, 'error' => 'server_upload_limit_' . ini_get('upload_max_filesize')]);
+    }
+    if ($err !== UPLOAD_ERR_OK) json_response(500, ['ok' => false, 'error' => "upload_failed_$err"]);
+    if ($f['size'] > FW_MAX_BYTES) json_response(400, ['ok' => false, 'error' => 'too_big']);
+    if (fw_dir() === null) json_response(500, ['ok' => false, 'error' => 'secrets_inside_web_folder']);
+    $bin = (string)file_get_contents($f['tmp_name']);
+    $fw  = fw_check($bin);
+    if (isset($fw['error'])) json_response(400, ['ok' => false, 'error' => $fw['error']]);
+    if (!fw_store($bin, $fw['variant'], $fw['version'])) {
+        json_response(500, ['ok' => false, 'error' => 'folder_not_writable']);
+    }
+    try {
+        // Devices still waiting for this variant's previous file get the new one.
+        $pdo->prepare('UPDATE device_meta SET ota_version = ? WHERE fw_variant = ? AND ota_version IS NOT NULL')
+            ->execute([$fw['version'], $fw['variant']]);
+    } catch (PDOException) { /* migration 013 not run yet: nothing is waiting */ }
+    json_response(200, ['ok' => true, 'name' => FW_VARIANTS[$fw['variant']]] + $fw);
+
+case 'update_firmware':
+case 'cancel_update':
+    try {
+        $st = $pdo->prepare('SELECT fw_version, fw_variant, ota_slot, ota_version, ota_result
+                               FROM device_meta WHERE device_id = ?');
+        $st->execute([$device_id]);
+        $m  = $st->fetch() ?: [];
+        $to = null;
+        if ($action === 'update_firmware') {
+            $now = fw_status($m);
+            if (!in_array($now['state'], ['available', 'failed', 'waiting'], true)) {
+                json_response(409, ['ok' => false, 'error' => 'no_update_for_this_device']);
+            }
+            $to = $now['version'];
+        }
+        $pdo->prepare('UPDATE device_meta SET ota_version = ?, ota_result = NULL WHERE device_id = ?')
+            ->execute([$to, $device_id]);
+    } catch (PDOException) {
+        json_response(500, ['ok' => false, 'error' => 'run_migration_013']);
+    }
+    json_response(200, ['ok' => true, 'fw' => fw_status(['ota_version' => $to, 'ota_result' => null] + $m)]);
 
 case 'delete':
     $pdo->prepare('DELETE FROM energy_devices WHERE device_id = ?')->execute([$device_id]);

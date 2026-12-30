@@ -1,6 +1,7 @@
 #include "setup_ap.h"
 #include "setup_ap_page.h"
 #include "config.h"
+#include "ota.h"
 #include "identity.h"
 #include "storage.h"
 #include "wifi_sync.h"
@@ -263,7 +264,7 @@ static void stop_now(const char *why) {
   WiFi.mode(WIFI_STA);
   set_state_flag(false);
   LOG_PRINTF("[setup] hotspot off (%s)\n", why);
-  if (strcmp(why, "connected") == 0) {
+  if (strcmp(why, "connected") == 0 && !ota::unconfirmed()) {
     // Setup is done. The hotspot's web server, DNS and AP buffers leave the
     // heap fragmented below the POST guard (HEAP_MIN_*): in the field, free
     // was 43 KB with the hotspot open and still 60 KB after it closed, so

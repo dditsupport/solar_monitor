@@ -10,6 +10,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/_db.php';
 require_once __DIR__ . '/_energy.php';
+require_once __DIR__ . '/_fw.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     json_response(405, ['ok' => false, 'error' => 'method_not_allowed']);
@@ -385,6 +386,15 @@ if ($device_token_ok) {
             $resp['cmd'] = ['id' => (int)$c['id'], 'name' => $c['cmd']];
         }
     } catch (Throwable $e) { /* no device_commands table yet */ }
+}
+
+// Firmware update an admin asked for on the Devices page. The device's own
+// Wi-Fi sync only: a phone relaying rows cannot install it.
+if ($device_token_ok) {
+    try {
+        $ota = fw_ingest($pdo, $device_id, $fw_version, $body);
+        if ($ota !== null) $resp['ota'] = $ota;
+    } catch (Throwable $e) { /* migration 013 not run yet */ }
 }
 
 // Server-pushed maintenance config. Only emit a field that is actually set:

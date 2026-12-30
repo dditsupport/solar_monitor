@@ -36,6 +36,7 @@ struct PzemSample {
 struct SharedState {
   PzemSample latest{};
   PzemStatus pzem_status = PZEM_OK;
+  uint32_t latest_ms = 0;  // millis() when `latest` was read; 0 = never
 
   // All three kWh fields are PZEM-derived (no ESP32 integration):
   //   total_kwh   = PZEM cumulative reading                        (lifetime)

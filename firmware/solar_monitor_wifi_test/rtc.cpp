@@ -15,5 +15,6 @@ bool available() { return false; }
 time_t read_epoch() { return 0; }
 bool write_epoch(time_t) { return false; }
 bool lost_power() { return true; }
+const char *status() { return "not_found"; }
 
 }  // namespace rtc
