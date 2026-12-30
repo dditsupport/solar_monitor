@@ -23,7 +23,8 @@ No Composer dependencies. No build step. No PHP frameworks.
 
 ```
 backend/
-├── schema.sql                       ← one-time SQL setup
+├── schema.sql                       ← one-time SQL setup (new installs)
+├── migrations/                      ← changes for a database that already exists
 └── public_html/                     ← docroot of the solar.aromen.biz subdomain
     ├── _config/
     │   ├── .htaccess                ← Require all denied
@@ -31,7 +32,10 @@ backend/
     │   └── secrets.php              ← gitignored; real creds live here
     ├── api/
     │   ├── _db.php                  ← PDO + auth + helpers
+    │   ├── _ui.php                  ← icons, top bar, app download link
+    │   ├── _fw.php                  ← firmware files: check, store, sign, offer
     │   ├── ingest.php               ← device POST endpoint (X-Device-Token)
+    │   ├── firmware.php             ← device downloads its update (X-Device-Token)
     │   ├── readings.php             ← GET data for dashboard (session auth)
     │   ├── devices.php              ← list user's devices
     │   ├── login.php                ← POST login (form or JSON)
@@ -41,12 +45,14 @@ backend/
     ├── dashboard/
     │   ├── login.php                ← sign-in page
     │   ├── index.php                ← user dashboard with charts
+    │   ├── report.php               ← weekly / monthly report
     │   ├── devices.php              ← device settings page (owner / admin)
     │   └── assets/style.css
+    ├── app/                         ← solar-monitor.apk goes here (step 7)
     └── admin/
         ├── index.php                ← admin overview + recent ingest log
         ├── users.php                ← create / edit / delete users
-        └── devices.php              ← assign devices to users
+        └── devices.php              ← redirects to dashboard/devices.php
 ```
 
 ## Deploy
@@ -58,8 +64,15 @@ backend/
    ```
    Then in phpMyAdmin → SQL tab, paste the contents of `schema.sql` and run.
 
+   For a database that already exists, run the files in `migrations/` that it
+   does not have yet, in order. **013** adds the firmware update columns; it is
+   safe to run twice, and uploads keep working before it is run.
+
 2. **Secrets** — copy `public_html/_config/secrets.php.example` to
-   `public_html/_config/secrets.php` and fill in DB creds + token.
+   `/home/<cpaneluser>/solar_secrets/secrets.php`, a folder next to (not inside)
+   the web folder, and fill in DB creds + token. `_config/secrets.php` also
+   works, but firmware updates do not: their files are stored next to
+   `secrets.php` and are refused inside the web folder.
    The `DEVICE_TOKEN` value must match `DEVICE_TOKEN` in the `config.h` of
    whichever firmware variant you flashed (all sketch folders under
    `firmware/` must carry the same token).
@@ -68,7 +81,7 @@ backend/
    subdomain's document root (so the URLs end up at e.g.
    `https://solar.aromen.biz/...`, with no `/solar` path prefix).
 
-4. **Verify .htaccess works** — visit
+4. **Verify .htaccess works** (only if `secrets.php` is in `_config/`) — visit
    `https://solar.aromen.biz/_config/secrets.php` in a browser. Should return
    403. If it serves the file, your host doesn't honor `Require all denied` —
    move `_config/` outside the docroot and adjust `require_once` paths
@@ -83,7 +96,13 @@ backend/
 6. **Point a device** — confirm `INGEST_HOST_DEFAULT` (firmware
    `config.h`) is `https://solar.aromen.biz` or push a different value via
    BLE. Power on the ESP32; within ~30 s its heartbeat POST lands and
-   the device auto-registers. Then Admin → Devices to bind it to a user.
+   the device auto-registers. Then Devices to bind it to a user.
+
+7. **Android app download** — build the app, rename the APK to
+   `solar-monitor.apk` and upload it to `app/` (keep the `.htaccess` there).
+   Every page then shows a download link at the bottom; without the file there
+   is no link. The APK contains the Bluetooth key, and anyone who knows the
+   address can download it.
 
 ## Routes
 
@@ -92,6 +111,7 @@ backend/
 | Method | URL | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/ingest.php` | `X-Device-Token` | data ingest |
+| POST | `/api/firmware.php` | `X-Device-Token` | download the update an admin chose for this device |
 
 Request shape: per spec §3.5, plus `Hz` per reading. Response:
 
@@ -120,6 +140,30 @@ web Devices page is added to the device's own (`X-Device-Token`) replies as
 `"cmd_done": 7` in a later request; `device_commands.done_at` is then set. App
 relay replies never carry it. The firmware runs each id once.
 
+### Firmware updates (firmware 1.3.0+, migration 013)
+
+There is one file per hardware variant, stored in `firmware/` next to
+`secrets.php`. An admin uploads it on the Devices page. The server reads the
+variant and version from the text `SOLARMON-FW:<variant>:<version>;` inside the
+file, and refuses a file that is not an ESP32 app, has no such text, does not
+fit a slot (1664 KB) or was built with another `DEVICE_TOKEN`.
+
+1. The device sends `fw_variant`, `ota_slot` (size of its free slot) and
+   `ota_result` with its uploads. App relay uploads don't carry or change these.
+2. An admin presses **Update**. The reply to the device's next upload then has
+   `"ota": "<version>"`, only when the stored file is for that device's variant.
+3. The device asks `firmware.php` with its variant, version and a random number.
+   The reply is encrypted (AES-256-CTR) and signed (HMAC-SHA256 over device,
+   random number, variant, version, size and SHA-256), both with keys derived
+   from `DEVICE_TOKEN`. The device checks the signature before it writes and the
+   SHA-256 before it switches.
+4. The new version must upload once within 15 minutes, or the device returns to
+   the old one and reports `rolled_back:<version>`.
+
+Texts on the Devices page: *Update*, *Waiting* + *Cancel*, *Up to date*, *Needs
+one USB upload first*, *went back* / *failed*. Owners see the text; only admins
+have the buttons, because a bad file could stop many devices at once.
+
 ### Browser / Android app
 
 All require a session cookie (`solar_sess`) from POST `/api/login.php`.
@@ -131,7 +175,7 @@ All require a session cookie (`solar_sess`) from POST `/api/login.php`.
 | GET | `/api/devices.php` | session | list devices user can see |
 | GET | `/api/readings.php` | session | data points; query params: `device_id`, `from`, `to`, `aggregate=raw\|hourly\|daily\|monthly` |
 | POST | `/api/admin_users.php` | admin | `action=list\|create\|set_password\|set_admin\|delete` (CSRF) |
-| POST | `/api/manage_devices.php` | owner / admin | `action=list\|bind\|rename\|set_interval\|set_maintenance\|reset_pzem\|delete` (CSRF). `reset_pzem` queues a PZEM counter reset for the device's next Wi-Fi sync; `delete` removes the device and its records from the cloud only (the device re-registers, unowned, on its next sync). Owners act on their own devices only and may only release one (`bind` with blank `user_id`); giving a device to another user is admin-only. |
+| POST | `/api/manage_devices.php` | owner / admin | `action=list\|bind\|rename\|set_interval\|set_maintenance\|reset_pzem\|delete` (CSRF); admin only: `upload_firmware\|update_firmware\|cancel_update`. `reset_pzem` queues a PZEM counter reset for the device's next Wi-Fi sync; `delete` removes the device and its records from the cloud only (the device re-registers, unowned, on its next sync). Owners act on their own devices only and may only release one (`bind` with blank `user_id`); giving a device to another user is admin-only. |
 | POST | `/api/reset_device_data.php` | owner / admin | clear a device's cloud readings, keep the device (CSRF) |
 
 ### Pages
@@ -140,9 +184,10 @@ All require a session cookie (`solar_sess`) from POST `/api/login.php`.
 |---|---|---|
 | `/dashboard/login.php` | none | sign-in form |
 | `/dashboard/` | session | charts: Today / 7 d / 30 d / 12 mo / custom From-To range |
+| `/dashboard/report.php` | session | weekly / monthly report |
 | `/admin/` | admin | overview + recent ingest activity |
 | `/admin/users.php` | admin | user CRUD |
-| `/dashboard/devices.php` | session | device settings: name, location, old-meter kWh, adjustment, log interval, maintenance, health, clear readings, release / delete. Owners see their own devices; admins see all and pick the owner. |
+| `/dashboard/devices.php` | session | device settings: name, location, old-meter kWh, adjustment, log interval, maintenance, health, firmware update state, clear readings, release / delete. Owners see their own devices; admins see all, pick the owner, and upload and install firmware. |
 | `/admin/devices.php` | admin | redirects to `/dashboard/devices.php` |
 
 ## Aggregations
@@ -205,7 +250,9 @@ requests look identical to data requests but have an empty
 
 ## Security TODO list
 
-- [ ] Replace `setInsecure()` cert pinning on the firmware side
+- [ ] Replace `setInsecure()` with cert pinning on the firmware side. It also
+      protects firmware updates: they are signed with `DEVICE_TOKEN`, which a fake
+      server on a hostile Wi-Fi could read from an upload.
 - [ ] HMAC-sign device payloads to prevent token replay over hostile Wi-Fi
 - [ ] Rate-limit `/api/login.php` per source IP
 - [ ] HTTPS everywhere (rely on host-supplied Let's Encrypt cert)

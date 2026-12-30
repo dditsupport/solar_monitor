@@ -7,8 +7,8 @@ bench-test workflow for Stages 6–7.
 
 Verified against:
 
-- **Arduino IDE 2.3.10**
-- **ESP32 by Espressif Systems** core **3.3.10** (Boards Manager URL:
+- **Arduino IDE 2.3.x** (or arduino-cli 1.6.1)
+- **ESP32 by Espressif Systems** core **3.3.12** (Boards Manager URL:
   `https://espressif.github.io/arduino-esp32/package_esp32_index.json`).
   This series is built on ESP-IDF 5.x.
 - Board: **ESP32 Dev Module**
@@ -18,11 +18,16 @@ Verified against:
   RTC + Wi-Fi scan — runs ~1.5 MB and overflows the 1.2 MB APP slot.
   "No OTA 2MB/2MB" gives the app 2 MB and **increases** the LittleFS
   partition to 2 MB at the same time, so log capacity goes up too.)*
+- Real layout: `partitions.csv` in each sketch folder replaces the menu's scheme.
+  It has two app slots of 1664 KB, so an update can be written while the old
+  version runs, and 640 KB for unsent readings (about 80 days). The menu entry
+  only sets the size limit the IDE shows: keep the sketch under **1,703,936
+  bytes** (1.3.0 uses about 1.55 MB).
 - CPU Frequency: **240 MHz (WiFi/BT)**
 - Flash Size: **4 MB**
 
-Install via Library Manager. Pin to at least the versions noted below —
-NimBLE in particular has a hard 1.x → 2.x API break that this firmware
+Install via Library Manager. The exact versions of the last build
+are at the top of each `.ino`. Pin to at least the versions noted below; NimBLE in particular has a hard 1.x → 2.x API break that this firmware
 relies on.
 
 | Library | Min version | Purpose |
@@ -37,7 +42,7 @@ Alternatively, skip Library Manager entirely: `firmware/libraries.zip`
 is a vendored snapshot of exactly these five libraries at known-good
 versions. Unpack it into your Arduino sketchbook so the contents land in
 `Arduino/libraries/`. It sits at the `firmware/` root and is shared by all
-three sketch variants — there is no per-variant copy.
+four sketches — there is no per-variant copy.
 
 If you previously had NimBLE-Arduino 1.x installed (paired with ESP32
 core 2.x), upgrade it via Library Manager — the firmware uses the 2.x
@@ -61,10 +66,11 @@ LittleFS, WiFi, HTTPClient, WiFiClientSecure, and Preferences are built in.
    [`PINOUT.md`](PINOUT.md) before wiring: the headless build puts I²C on
    GPIO 22/23, which the OLED builds use for SPI.
 2. Set board to **ESP32 Dev Module** and partition scheme as above.
-3. Verify the `INGEST_URL` and `DEVICE_TOKEN` macros in `config.h`. The
-   token committed in this repo is a placeholder generated at project
-   bring-up — replace it with the production value before deploying.
-4. Upload.
+3. Verify `INGEST_HOST_DEFAULT` and `DEVICE_TOKEN` in `config.h`. The token must
+   be the one in the server's `secrets.php`.
+4. Upload. **A device that still has 1.2.x or older must sync first:** this
+   upload changes the flash layout and erases unsent readings. Settings (Wi-Fi,
+   host, reading counter) stay.
 
 ## 3. First boot
 
@@ -80,9 +86,9 @@ Serial commands available at any time:
 | Command | Effect |
 |---|---|
 | `INFO` | Print device id, firmware, last seq, unsynced row count |
-| `DUMP` | Print full contents of `/log.csv` |
+| `DUMP` | Print all buffered rows |
 | `BOOTS` | Print current boot id and the boot history NVS buffer |
-| `CLEAR` | Wipe `/log.csv` (does **not** clear NVS state) |
+| `CLEAR` | Erase the buffered rows (does **not** clear NVS state) |
 | `WIFI` | List saved Wi-Fi SSIDs |
 
 ## 3a. BLE authentication (required before anything else)
@@ -257,7 +263,8 @@ The firmware accepts time from four sources, in priority order:
    (`b90e068f-8856-4cba-a043-841081fbd1a1`). Accepts ISO 8601 strings
    like `2026-05-19T14:32:11+05:30` or `2026-05-19T09:02:11Z`. If the
    RTC is absent or reports lost-power/halted, the phone time also seeds
-   the RTC.
+   the RTC. With `rtc:` in front (`rtc:2026-05-19T14:32:11+05:30`) the RTC is
+   set even if it is running: the app's **Set to phone time**.
 
 The Device Info characteristic exposes `rtc_ok` (true if the RTC is
 present and healthy) and `wall_clock_known` (true after any source has
@@ -277,10 +284,10 @@ preserves time.
 
    Note the laptop's IP on the same network the ESP32 will join.
 
-2. Edit `INGEST_URL` in `config.h` to:
+2. Edit `INGEST_HOST_DEFAULT` in `config.h` to:
 
    ```
-   http://<laptop-ip>:8080/ingest
+   http://<laptop-ip>:8080
    ```
 
    (Plain http while bench-testing — the stub doesn't speak TLS.) Reflash.
@@ -299,11 +306,52 @@ In nRF Connect:
 2. Subscribe to notifications on **Data Stream**
    (`1199716e-692b-4d47-bd00-72792988364d`). You'll receive one or more
    notifications, each containing one or more CSV rows separated by `\n`,
-   ending with the literal `"END\n"` terminator.
+   ending with `END,<number of rows>\n`.
 3. After your client (or hand-rolled app) has forwarded the rows to your
    server, write the highest acknowledged `seq` as a decimal-string ASCII
    value to **Sync ACK** (`a4b32253-c2e3-42e8-93c3-a008325540b6`). The
-   firmware truncates `/log.csv` up to and including that seq.
+   firmware deletes its rows up to and including that seq.
+
+### Live Readings (firmware 1.3.0+)
+
+Read `289b2d0d-1c04-4f2c-884c-45588ff4a0c1` after authenticating (§3a):
+
+```json
+{"pzem":"ok","v":230.1,"i":0.512,"w":117.4,"wh":1234,"pf":0.98,"hz":50.0,
+ "age":1,"coin_v":3.01,"rtc":"ok","rtc_epoch":1767000000}
+```
+
+- `pzem`: `ok`, `no_response`, `sensor_fault` or `unknown`. The values and `age`
+  (seconds since they were measured) are missing until the first good read.
+- `coin_v`: coin cell of the RTC, missing until measured.
+- `rtc`: `ok`, `not_found`, `stopped` or `bad_time`; `rtc_epoch` is the chip's own
+  time (UTC seconds), 0 if it cannot be read.
+
+## 8. Updating the firmware
+
+**First time (a device with 1.2.x or older): USB, once.**
+
+1. Sync the device until its unsynced count is 0 (app, or serial `INFO`).
+2. Upload 1.3.0 or newer over USB (§2). Unsent readings are erased, settings stay.
+
+**After that: over Wi-Fi, from the website (admins only).**
+
+1. Arduino IDE: raise `FW_VERSION`, then *Sketch → Export Compiled Binary* for
+   each hardware variant you use. With an unchanged version number the website
+   says *Up to date*.
+2. Website → Devices → **Firmware**: upload each `*.ino.bin` (not the merged or
+   bootloader file). The website reads variant and version from the file and
+   keeps one file per variant.
+3. Press **Update** on **one** device and wait for *Up to date*, then do the rest.
+   The device installs it at its next Wi-Fi sync and restarts.
+
+What can happen:
+
+- The download breaks off: nothing changes, the device tries again at a later sync.
+- The new version cannot upload within 15 minutes: the device returns to the old
+  version by itself, and the page says it went back. There is no planned restart
+  (nightly reboot, memory watchdog) in those 15 minutes.
+- A device is never offered the file of another variant.
 
 ## Open security TODOs
 
@@ -317,8 +365,9 @@ These are documented now and will be addressed in a later session:
   they stream past. Full transport encryption (LE Secure Connections bonding)
   is the remaining hardening step.
 - **`setInsecure()` on HTTPS** — the firmware accepts any server certificate
-  presented for `INGEST_URL`. The `X-Device-Token` header is the only
-  authentication. Cert pinning (PROGMEM root CA) is a TODO in
+  it is presented. The `X-Device-Token` header is the only
+  authentication, and firmware updates are signed with the same token, so a fake
+  server that captures the token could also sign an update. Cert pinning (PROGMEM root CA) is a TODO in
   `wifi_sync.cpp`.
 - **No HMAC payload signing** — a hostile Wi-Fi network can capture the
   token and replay POSTs. The server's `(device_id, seq)` upsert key

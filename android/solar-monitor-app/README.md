@@ -2,24 +2,23 @@
 
 Kotlin + Jetpack Compose. Built with Gradle Kotlin DSL.
 
-## What this commit delivers
+## What it does
 
-The MVP slice of stage 8 — **discovery and persistence**:
+- **Devices:** scan for devices nearby (**+**), save them, and see their cloud
+  names. **Sync now** uploads what all of them have buffered.
+- **One device:** Refresh, Sync and Configure Wi-Fi on top. Below, collapsed
+  until tapped:
+  - **Device:** ID, firmware, Wi-Fi, unsent rows, log interval, backend.
+  - **PZEM** and **RTC:** live values, read every 2 seconds while a section is
+    open; coin cell voltage; **Set to phone time**. Needs firmware 1.3.0.
+  - **More actions:** backend host, register with cloud, reset the energy meter,
+    erase device data. The erase is only offered when the device's cloud readings
+    can be cleared with it.
+- **Cloud:** the same figures and charts as the web dashboard.
 
-- Launches into a **My devices** screen showing the user's saved devices
-  (empty on first run).
-- A search FAB opens **Nearby**, which scans BLE for advertisements
-  carrying the firmware's custom service UUID
-  `5f12b3bc-8ef3-4b48-a971-f70a38f519ec`.
-- Discovered devices show up live with their advertising name
-  (`Solar-XXXXXX`) and MAC address. Tap **Add** to save.
-- Saved devices persist via Preferences DataStore (one JSON blob under
-  the `saved_devices` store, keyed by MAC for de-dup). Tap the trash
-  icon to remove.
-
-Future commits in this directory will add: tap-to-connect, BLE Wi-Fi
-provisioning UI, on-device data dump → MilesWeb forwarding, and charts
-backed by `readings.php`.
+Results show as short messages (toasts). Only things that must be read stay on
+the screen: why a connection failed, and cloud readings that could not be
+cleared after an erase.
 
 ## Uploading buffered rows — Sync now
 
@@ -35,7 +34,7 @@ On tap:
    screen says why instead of failing device by device.
 2. Otherwise each saved device is handled **one at a time** — connect,
    authenticate, pull rows, POST to the backend, ACK back so the firmware
-   truncates `/log.csv`, disconnect — before the next device starts. A
+   deletes them, disconnect — before the next device starts. A
    phone's BLE stack does not cope with parallel GATT connections, and an
    unreachable device only costs its connect timeout before the pass moves
    on.
@@ -86,7 +85,12 @@ solar-monitor-app/
         └── java/com/dangeedums/solar/
             ├── SolarApp.kt        ← Application, holds singletons
             ├── MainActivity.kt    ← Compose host + nav graph
-            ├── ble/BleScanner.kt  ← BluetoothLeScanner wrapper as Flow
+            ├── ble/
+            │   ├── BleScanner.kt  ← BluetoothLeScanner wrapper as Flow
+            │   ├── BleAuth.kt     ← answers the device's key check
+            │   ├── BleUuids.kt, BleModels.kt ← same as the firmware's config.h / JSON
+            │   └── SolarGatt.kt   ← everything the app reads from / writes to a device
+            ├── cloud/             ← API client, session, sign-in
             ├── data/
             │   ├── Device.kt      ← @Serializable model
             │   └── DeviceStore.kt ← Preferences DataStore persistence
@@ -95,21 +99,22 @@ solar-monitor-app/
             │   └── BulkSyncManager.kt ← Sync now: walk all saved devices
             └── ui/
                 ├── MainViewModel.kt
-                ├── ScanScreen.kt
-                ├── SavedDevicesScreen.kt
+                ├── ScanScreen.kt, SavedDevicesScreen.kt
+                ├── DeviceDetailScreen.kt, DeviceDetailViewModel.kt
+                ├── WifiConfigScreen.kt, ServerConfigScreen.kt
+                ├── CloudLoginScreen.kt, CloudDashboardScreen.kt
+                ├── ToastEffect.kt ← shows a result message as a toast
                 └── theme/Theme.kt
 ```
 
 ## Library choices
 
-- **No third-party BLE library** for the scan path. `BluetoothLeScanner`
-  with a `ScanFilter` on the firmware's service UUID is plenty for
-  discovery. A higher-level library (Nordic, RxAndroidBle) will likely
-  earn its keep once we add the GATT data-stream forwarder.
+- **Scanning** uses Android's own `BluetoothLeScanner` with a `ScanFilter` on
+  the firmware's service UUID; **connections** use Kable.
 - **DataStore Preferences** instead of Room for the saved-device list.
   A single JSON blob is simpler than a database table for a list that
   rarely exceeds 5 entries.
-- **Compose** for UI, **Navigation Compose** for the two-screen flow,
+- **Compose** for UI, **Navigation Compose** between screens,
   **Material 3** for theming. No XML layouts.
 
 ## Permissions rationale
