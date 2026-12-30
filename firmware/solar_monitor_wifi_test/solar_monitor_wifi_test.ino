@@ -162,7 +162,7 @@ void setup() {
   if (sizeof(WIFI_SSID) > 1) {
     if (storage::wifi_never_set()) {
       if (storage::add_wifi_cred(WIFI_SSID, WIFI_PASSWORD)) {
-        LOG_PRINTF("[boot] seeded Wi-Fi from config.h: %s\n", WIFI_SSID);
+        LOG_PRINTF("[boot] seeded Wi-Fi from secrets.h: %s\n", WIFI_SSID);
       }
     }
   }
@@ -585,10 +585,9 @@ static void connectivity_task(void *) {
       esp_restart();
     }
 
-    // Heap watchdog. The guard in post_batch() stops the device attempting a TLS
-    // handshake into a starved heap, but deferring is not recovery: nothing
-    // compacts a C heap, so once fragmentation has starved the large contiguous
-    // block mbedTLS needs, the device would defer forever while still showing
+    // Heap watchdog. The guard in post_batch() stops the device opening a
+    // connection with a starved heap, but deferring is not recovery: nothing
+    // compacts a C heap, so the device would defer forever while still showing
     // "Wi-Fi connected". A reboot is the only cure, so escalate to one after
     // HEAP_LOW_REBOOT_CYCLES consecutive deferrals. Reaching that count takes
     // several Wi-Fi cycles, which is itself the guard against rebooting early in

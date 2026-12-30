@@ -4,6 +4,7 @@
 #include "pzem.h"
 #include "shared_state.h"
 #include "storage.h"
+#include "server_link.h"
 #include "time_source.h"
 #include "wifi_sync.h"
 #include "rtc.h"
@@ -203,8 +204,7 @@ static String build_device_info_json() {
   // Current backend host as actually used by wifi_sync (NVS or compiled
   // default), plus the firmware-hardcoded path so the app can show the
   // full effective URL.
-  String host = storage::ingest_host();
-  doc["ingest_host"] = host.isEmpty() ? String(INGEST_HOST_DEFAULT) : host;
+  doc["ingest_host"] = server_link::url("");
   doc["ingest_path"] = INGEST_PATH;
   doc["log_interval_sec"] = storage::log_interval_sec();
   // Heap, so a BLE sync carries it too. The Wi-Fi path only reports heap on a
@@ -462,7 +462,7 @@ static void apply_pending_seq_base() {
   }
 }
 
-// Server Config: write JSON {"host":"https://solar.aromen.biz"} to update the
+// Server Config: write JSON {"host":"http://solar.aromen.biz"} to update the
 // backend hostname. Path stays hardcoded in INGEST_PATH. Response is
 // surfaced via the next Device Info read (ingest_host field).
 class ServerCfgCallbacks : public NimBLECharacteristicCallbacks {
@@ -481,10 +481,9 @@ class ServerCfgCallbacks : public NimBLECharacteristicCallbacks {
       LOG_PRINTLN("[ble] server_cfg empty host, ignored");
       return;
     }
-    // If user gave bare hostname without scheme, assume https.
-    if (!host.startsWith("http://") && !host.startsWith("https://")) {
-      host = "https://" + host;
-    }
+    // The device speaks http only (server_link.h), whatever scheme was typed.
+    if (host.startsWith("https://")) host = host.substring(8);
+    if (!host.startsWith("http://")) host = "http://" + host;
     if (storage::set_ingest_host(host)) {
       LOG_PRINTF("[ble] ingest host updated: %s\n", host.c_str());
     } else {

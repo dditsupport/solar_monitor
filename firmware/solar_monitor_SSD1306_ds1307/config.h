@@ -1,14 +1,16 @@
 #pragma once
 
+#include "secrets.h"   // API key, Wi-Fi, Bluetooth key, hotspot password
+
 // ---------- Identity / build ----------
-#define FW_VERSION              "1.3.0"
+#define FW_VERSION              "1.4.0"
 // Hardware variant. The website keeps one update file per variant and offers a
 // device only its own; backend api/_fw.php lists the same names.
 #define FW_VARIANT              "ssd1306_ds1307"
 
 // ---------- Backend ----------
 // The ingest endpoint URL is split into two parts:
-//   INGEST_HOST_DEFAULT - scheme + host + optional port, e.g. "https://solar.aromen.biz"
+//   INGEST_HOST_DEFAULT - scheme + host + optional port, e.g. "http://solar.aromen.biz"
 //                         Stored in NVS and configurable at runtime via BLE
 //                         (Server Config characteristic). This default is only
 //                         used if NVS has not been written.
@@ -16,20 +18,15 @@
 //                         backend is expected to keep this stable.
 // Full URL = NVS host (or INGEST_HOST_DEFAULT) + INGEST_PATH.
 //
-// To switch backend hostnames at runtime, write {"host":"https://newdomain.com"}
+// Plain http to save memory; the content is encrypted instead (server_link.h).
+// The website must answer INGEST_PATH and FIRMWARE_PATH without redirecting to
+// https.
+//
+// To switch backend hostnames at runtime, write {"host":"http://newdomain.com"}
 // from the companion app — no reflash needed.
-#define INGEST_HOST_DEFAULT     "https://solar.aromen.biz"
+#define INGEST_HOST_DEFAULT     "http://solar.aromen.biz"
 #define INGEST_PATH             "/api/ingest.php"
 #define FIRMWARE_PATH           "/api/firmware.php"   // update download, see ota.h
-#define DEVICE_TOKEN            "hs2AfGYZqZSFbb_rp-t3zy_I_rXb5TJISpn6Okih4pg"
-
-// ---------- Wi-Fi (optional bench-test fallback) ----------
-// If non-empty, the firmware writes these to NVS at boot whenever the saved
-// list is empty. Useful when you don't yet have the companion app running and
-// just want to bring the device online for testing. Leave both empty to force
-// BLE-only provisioning (the production flow).
-#define WIFI_SSID               "TP-Link_Second_Floor"
-#define WIFI_PASSWORD           "1234567890"
 
 // ---------- Timing ----------
 // LOG_INTERVAL_SEC_DEFAULT is the cadence used when the server has not (yet)
@@ -81,31 +78,12 @@
 #define SCAN_JSON_MAX_BYTES     500
 #define HTTP_TIMEOUT_MS         10000    // response read
 
-// TCP connect and TLS handshake caps for the ingest POST.
-//
-// WHY THESE EXIST: http.setTimeout() bounds only the RESPONSE READ. It does not
-// bound the TLS handshake, which WiFiClientSecure leaves at its 120 s default.
-// health::begin() installs a 30 s task watchdog with trigger_panic = true, so a
-// single stalled handshake on a marginal link (a phone hotspot is the classic
-// case) blocks the connectivity task straight past the watchdog and PANIC-REBOOTS
-// the chip — the recurring `task_wdt: conn` reset. Worse, it reboots before the
-// stuck-Wi-Fi watchdog can ever reach STUCK_WIFI_REBOOT_SEC, because uptime
-// returns to zero each time; the device can sit in that loop indefinitely,
-// never completing a POST.
-//
-// WDT BUDGET. The connectivity task feeds the watchdog at the top of its loop,
-// inside the Wi-Fi connect wait, inside the NTP wait, and immediately before the
-// POST. The POST is then the longest single unfed span, so its three phases must
-// stay clear of 30 s:
-//     TCP_CONNECT_TIMEOUT_MS   5 s
-//   + TLS_HANDSHAKE_TIMEOUT_S  8 s
-//   + HTTP_TIMEOUT_MS         10 s
-//   = 23 s, leaving ~7 s of margin.
-// Raising any of these three means re-checking that sum against the 30 s in
-// health.cpp. A handshake that fails fast simply retries next cycle, which costs
-// one sync interval; a handshake that runs long costs a reboot.
+// WDT BUDGET. health::begin() installs a 30 s task watchdog that restarts the
+// chip. The connectivity task feeds it at the top of its loop, inside the Wi-Fi
+// connect and NTP waits, and immediately before the POST. The POST is then the
+// longest single unfed span: TCP_CONNECT_TIMEOUT_MS + HTTP_TIMEOUT_MS = 15 s.
+// Raising either means re-checking that sum against the 30 s in health.cpp.
 #define TCP_CONNECT_TIMEOUT_MS  5000
-#define TLS_HANDSHAKE_TIMEOUT_S 8
 
 // Heartbeat: even when nothing is waiting to be sent, force a POST at least this often so
 // the server can push log_interval_sec / server_time / future config knobs.
@@ -134,14 +112,13 @@
 // near 4 KB and costs only more frequent, individually cheaper POSTs.
 #define SYNC_BATCH_SIZE         25        // rows per POST
 
-// Size of the static request-body buffer in wifi_sync.cpp. Must exceed the
-// largest body SYNC_BATCH_SIZE can produce (~5 KB worst case at 25 rows with a
-// full MAX_BOOT_HISTORY). post_batch() measures the document first and refuses
-// to POST rather than truncate into invalid JSON, logging loudly if this is too
-// small — so raising SYNC_BATCH_SIZE means raising this too. Lives in .bss:
-// costs a fixed 8 KB of DRAM and removes a per-cycle heap allocation that was
-// built through hundreds of reallocations.
-#define POST_BODY_BUF_BYTES     8192
+// Static buffer in wifi_sync.cpp for the encrypted request, and then its reply.
+// Encrypting makes the text a third longer (server_link::sealed_size), so this
+// holds ~6.8 KB of JSON; 25 rows with a full MAX_BOOT_HISTORY need ~5.5 KB.
+// post_batch() refuses to POST when it does not fit, so raising SYNC_BATCH_SIZE
+// means raising this too. In .bss rather than the heap: a per-cycle String of
+// this size was a large source of fragmentation.
+#define POST_BODY_BUF_BYTES     9216
 #define MAX_BOOT_HISTORY        32        // circular buffer entries
 #define MAX_WIFI_CREDS          1         // only one network at a time
 #define SEQ_HWM_STRIDE          10        // NVS write batching for last_seq
@@ -303,98 +280,23 @@
 // Set back to 1 if the heap ever needs re-investigating.
 #define HEAP_TRACE_POST         0
 
-// ---------- Heap guard + heap watchdog (TLS POST) ----------
-// A TLS handshake needs one large CONTIGUOUS allocation for mbedTLS's record
-// buffers (~16 KB with the IDF defaults), which makes it the first thing on this
-// device to fail as the heap fragments — long before TOTAL free memory looks
-// alarming. That is the failure mode where the STA stays associated, the app
-// still shows "Connected", and every POST fails until the device is rebooted.
+// ---------- Heap guard + heap watchdog ----------
+// An upload or update download is not started below these limits. The rows stay
+// buffered; opening a connection with a starved heap risks a crash.
 //
-// So post_batch() checks BOTH numbers before opening the connection and defers
-// the POST when either is short. Rows stay buffered; attempting a handshake into
-// a starved heap risks a hard fault or heap corruption rather than a clean
-// failure.
+// Deferring does not RECOVER anything — a C heap never compacts. Each deferral
+// is therefore counted, and the heap watchdog in the connectivity task reboots
+// after HEAP_LOW_REBOOT_CYCLES in a row, ~6 minutes. Never set limits that defer
+// without a watchdog that reboots.
 //
-// Deferring does not RECOVER anything — a C heap never compacts, so a fragmented
-// one does not heal on its own. Each deferral is therefore counted, and the heap
-// watchdog in the connectivity task reboots once the count reaches
-// HEAP_LOW_REBOOT_CYCLES. A reboot is the only real cure. At
-// WIFI_SCAN_INTERVAL_SEC = 120 s, 5 cycles is ~10 minutes of sustained low heap,
-// which also means the watchdog cannot fire in the first ten minutes after boot;
-// health::boot_loop_tripped() is the backstop if it ever did start a loop.
-// Set HEAP_LOW_REBOOT_CYCLES to 0 to defer only and never reboot.
-//
-// TUNE THESE from the "[wifi] heap free=… largest=… min=…" line logged after
-// every POST — but note the defaults are deliberately biased LOW. Set them too
-// HIGH and a healthy board defers every POST and reboots itself every ~10
-// minutes, which is far worse than the fragmentation this is meant to catch. A
-// healthy ESP32 running Wi-Fi + BLE + LittleFS typically shows a largest free
-// block of 60-110 KB, so 20000 sits well clear of normal while still being only
-// ~20% above the ~16.5 KB contiguous block mbedTLS actually needs. Raise them
-// only once the logged numbers from YOUR board justify it.
-// MEASURED on a real unit (solar-2e5694, SSD1306+DS3231, 2026-09-11), not
-// guessed: a healthy board just after boot reports free ~23.5 KB, largest
-// contiguous ~18.4 KB, and a minimum-free low-water mark of ~14.6-16.6 KB —
-// i.e. a TLS POST costs roughly 7 KB at peak, not the ~16 KB assumed from
-// ESP-IDF defaults. The previous values here (30000/20000) sat ABOVE a healthy
-// board's normal state and would have tripped on every single POST.
-//
-// These are set below anything observed while still leaving margin over the
-// ~7 KB a handshake actually needs. They remain PROVISIONAL until a few days of
-// the heap log confirm the steady-state range on your fleet — do not raise them
-// toward the observed idle figures, or a healthy device starts deferring.
-// SECOND correction, from the first run of the new firmware. The earlier values
-// (12000/8000) were derived from a log line that was measured while the TLS
-// session was STILL ALIVE, so it read ~23 KB when the board actually had ~72 KB
-// free. The guard, however, runs BEFORE the session is built — it sees the
-// ~72 KB figure — so a 12000 threshold could only ever trip long after a POST
-// had become impossible.
-//
-// Measured on solar-2e5694: ~72 KB free at rest, and a live TLS session costs
-// ~48 KB (pre minus in, logged every POST). So a POST needs roughly 50 KB of
-// headroom and the guard should fire while there is still enough to notice.
-// 55000 leaves a little above the measured cost; the largest-block figure stays
-// modest because mbedTLS spreads its allocation over many blocks rather than
-// one, the biggest being its ~16 KB record buffer.
-// THIRD revision, and the first from a real dataset rather than a handful of
-// serial lines: 618 samples off solar-2e5694 over three boots.
-//
-// free minus min, across every sample once the first POST has set the low-water
-// mark, is 57.1-60.0 KB with a median of 58.9 KB. That is what a POST actually
-// costs at its peak -- notably MORE than the ~48 KB seen after http.end(),
-// because the handshake peaks higher than the steady session. So the floor is
-// ~59 KB free, and the previous 55000 sat BELOW it: the guard could only have
-// fired after POSTs had already begun failing.
-//
-// 62000 leaves ~3 KB of warning above the floor, which at the measured 35 B per
-// POST is ~85 POSTs -- under 3 h at a 120 s interval, close to a day at 900 s.
-// Enough to act on, without tripping on a healthy board that idles at ~72 KB.
-#define HEAP_MIN_FREE_BYTES          62000
-#define HEAP_MIN_LARGEST_BLOCK_BYTES 20000
-// Enabled on the evidence the earlier comment here asked for. 618 samples off
-// solar-2e5694 showed a steady 35.2 B lost per POST with heap_largest pinned at
-// 47092 the whole time — a leak, not fragmentation — and boot 36 finishing with
-// 2136 B above the floor and a low-water mark of 2452 B. The nightly reboot beat
-// exhaustion by about two hours. That is not margin, it is luck.
-//
-// Non-zero also re-enables deferring the POST while the heap is low, which is
-// only safe BECAUSE this reboot can recover from it. The two belong together;
-// never set a threshold that defers without one that reboots.
-//
-// Why 3: a deferral leaves the rows buffered, so the next cycle still has work
-// and re-tests the guard every WIFI_SCAN_INTERVAL_SEC. Three consecutive
-// deferrals is therefore ~6 minutes, fast enough to act and long enough that a
-// single odd reading cannot trigger it. The measured decline is smooth and
-// monotonic, so there are no transient dips to ride out.
-//
-// What it costs in practice, from 72.1 KB at rest down to the 62000 threshold
-// (10.1 KB at 35.2 B/POST = ~287 POSTs):
-//   900 s production (~4 POSTs/h) -> ~72 h, so the 24 h nightly reboot always
-//                                    gets there first and this never fires. Pure
-//                                    insurance, which is the point.
-//   120 s bench      (~30 POSTs/h) -> ~9.6 h, comfortably before the ~12.5 h
-//                                    floor that boot 36 nearly hit.
-// So it is inert at the production interval and protective at every shorter one.
+// Measured with HTTPS (618 samples off solar-2e5694): ~72 KB free at rest, of
+// which one TLS upload took up to 59 KB, and a steady 35 B lost per upload. Over
+// plain HTTP that 59 KB is no longer needed. The limits are an ESTIMATE until
+// the "[wifi] heap pre=… min=…" lines of a real device say otherwise: far below
+// the resting figure, so that a healthy device never trips them, and above the
+// ~10 KB a connection's buffers and the reply can take.
+#define HEAP_MIN_FREE_BYTES          20000
+#define HEAP_MIN_LARGEST_BLOCK_BYTES 8000
 #define HEAP_LOW_REBOOT_CYCLES       3
 
 // ---------- Pin map (ESP32 DevKit V1) ----------
@@ -484,10 +386,9 @@
 // random nonce and a digest — neither of which reveals the secret, and the
 // nonce rotates on every connection and every failed attempt to stop replay.
 //
-// PRODUCTION: change BLE_PRESHARED_KEY below and set the identical string in
-// the Android app (BleAuth.PRESHARED_KEY in ble/BleAuth.kt). Any UTF-8 string
+// PRODUCTION: change BLE_PRESHARED_KEY in secrets.h and set the identical string
+// in the Android app (BleAuth.PRESHARED_KEY in ble/BleAuth.kt). Any UTF-8 string
 // works; its raw bytes are used as the HMAC key.
-#define BLE_PRESHARED_KEY       "change-me-solar-monitor-preshared-key-v1"
 #define BLE_AUTH_NONCE_LEN      16       // random challenge length in bytes
 
 // ---------- Files ----------
@@ -518,8 +419,7 @@
 
 // The hotspot "SolarMonitor-XXXX" (last 4 of the device_id), WPA2. Only for
 // configuration: nothing about it is stored in NVS, and a reboot closes it.
-// Print the password on the device label. 8-63 characters.
-#define SETUP_AP_PASSWORD       "Solar123"
+// The password is SETUP_AP_PASSWORD in secrets.h.
 #define SETUP_AP_IDLE_SEC       900       // close after 15 min with no phone (only if a router is saved)
 #define SETUP_AP_DONE_SEC       60        // close this long after connecting, so the phone shows "Connected"
 #define SETUP_AP_TASK_STACK     6144

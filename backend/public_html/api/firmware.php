@@ -1,23 +1,23 @@
 <?php
 // Firmware download for the devices (ota.cpp). POST
-//   {"device_id":"solar-xxxxxx","variant":"ds1307","firmware":"1.3.1","nonce":"<32 hex>"}
-// with X-Device-Token, like an upload. Answers only a device an admin has chosen
+//   {"device_id":"solar-xxxxxx","mac":"…","variant":"ds1307","firmware":"1.4.1","nonce":"<32 hex>"}
+// encrypted like an upload (_sealed.php). Answers only a device an admin has chosen
 // for exactly this version (Devices page), with the file of its own variant.
 //
-// The devices do not check the server's certificate, so the reply must prove
-// itself: it is signed with DEVICE_TOKEN together with the device's one-time
+// The devices use plain HTTP, so the reply must prove itself: it is signed with DEVICE_TOKEN together with the device's one-time
 // nonce, and the file, which contains the token, is sent AES-256-CTR encrypted.
 
 declare(strict_types=1);
 require_once __DIR__ . '/_db.php';
 require_once __DIR__ . '/_fw.php';
+require_once __DIR__ . '/_sealed.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     json_response(405, ['ok' => false, 'error' => 'method_not_allowed']);
 }
-require_device_auth();
+$body = sealed_request();
+if ($body === null) json_response(401, ['ok' => false, 'error' => 'unauthorized']);
 
-$body    = json_body();
 $str     = fn(string $k): string => is_string($body[$k] ?? null) ? $body[$k] : '';
 $id      = $str('device_id');
 $variant = $str('variant');

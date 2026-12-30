@@ -10,10 +10,9 @@
 // restarts. The server keeps one file per hardware variant (FW_VARIANT) and
 // offers a device only its own.
 //
-// The connection is HTTPS, but the server's certificate is not checked
-// (setInsecure(), see wifi_sync.cpp), so somebody in between could swap the
-// file. The reply is therefore signed with DEVICE_TOKEN together with a
-// one-time number, and the file, which contains the keys, is encrypted.
+// The connection is plain HTTP, so somebody in between could swap the file. The
+// reply is therefore signed with DEVICE_TOKEN together with a one-time number,
+// and the file, which contains the keys, is encrypted.
 //
 // A new version must complete an upload within OTA_CONFIRM_SEC. If it does not,
 // or it crashes or loses power before that, the previous version is started
@@ -38,7 +37,7 @@ void offer(const char *version);
 void on_upload_ok();
 
 // Install an offered version. Call from the connectivity task between uploads,
-// when no other TLS session is open; takes up to a few minutes, and restarts on
+// when no other connection is open; takes up to a few minutes, and restarts on
 // success.
 void run();
 

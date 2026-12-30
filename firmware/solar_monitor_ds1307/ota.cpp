@@ -1,14 +1,13 @@
 #include "ota.h"
 #include "config.h"
 #include "identity.h"
-#include "storage.h"
+#include "server_link.h"
 #include "time_source.h"
 #include "setup_ap.h"
 #include "ble_service.h"
 #include "log_serial.h"
 
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <Update.h>
@@ -60,7 +59,7 @@ static bool hex_to_bytes(const char *hex, uint8_t *out, size_t n) {
   return true;
 }
 
-// HMAC-SHA256 with DEVICE_TOKEN; the server computes the same (api/_fw.php).
+// HMAC-SHA256 with DEVICE_TOKEN over the reply; the server computes the same (api/_fw.php).
 static bool hmac(const char *msg, uint8_t out[32]) {
   return mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
                          (const uint8_t *)DEVICE_TOKEN, strlen(DEVICE_TOKEN),
@@ -220,34 +219,32 @@ static const char *check_and_download(HTTPClient &http, const char *version, con
 }
 
 static const char *install(const char *version) {
-  char nonce[33], body[160];
+  char nonce[33], iv[33], body[420];
   for (int i = 0; i < 4; ++i) snprintf(nonce + 8 * i, 9, "%08x", (unsigned)esp_random());
   int len = snprintf(body, sizeof(body),
-                     "{\"device_id\":\"%s\",\"variant\":\"%s\",\"firmware\":\"%s\",\"nonce\":\"%s\"}",
-                     identity::device_id().c_str(), FW_VARIANT, version, nonce);
+                     "{\"device_id\":\"%s\",\"mac\":\"%s\",\"variant\":\"%s\",\"firmware\":\"%s\",\"nonce\":\"%s\"}",
+                     identity::device_id().c_str(), server_link::mac(), FW_VARIANT, version, nonce);
 
-  String host = storage::ingest_host();
-  if (host.isEmpty()) host = INGEST_HOST_DEFAULT;
-  while (host.endsWith("/")) host.remove(host.length() - 1);
-  String url = host + FIRMWARE_PATH;
+  // Encrypted like an upload. The reply has its own signature, because the file is
+  // far too big for the envelope: check_and_download().
+  size_t sealed = len > 0 && len < (int)sizeof(body)
+                      ? server_link::seal(body, len, sizeof(body), iv) : 0;
+  if (sealed == 0) return "crypto";
 
-  WiFiClientSecure client;   // outlives http, which uses it
-  client.setInsecure();
-  client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
   HTTPClient http;
   http.setConnectTimeout(TCP_CONNECT_TIMEOUT_MS);
   http.setTimeout(HTTP_TIMEOUT_MS);
   http.useHTTP10(true);   // plain body, no chunk headers in between
-  if (!(url.startsWith("https://") ? http.begin(client, url) : http.begin(url))) return "address";
+  if (!http.begin(server_link::url(FIRMWARE_PATH))) return "address";
   http.addHeader("Content-Type", "application/json");
-  http.addHeader("X-Device-Token", DEVICE_TOKEN);
   const char *want[] = {"X-Fw-Size", "X-Fw-Sha256", "X-Fw-Iv", "X-Fw-Sign"};
   http.collectHeaders(want, 4);
   esp_task_wdt_reset();   // the same time budget as an upload, see config.h
-  int code = http.POST((uint8_t *)body, len);
+  int code = http.POST((uint8_t *)body, sealed);
   const char *err;
   if (code != 200) {
     LOG_PRINTF("[ota] server answered %d\n", code);
+    server_link::log_status(code);
     err = code < 0 ? "download" : "refused";
   } else {
     LOG_PRINTF("[ota] downloading, heap free=%u min=%u\n", (unsigned)esp_get_free_heap_size(),
@@ -270,9 +267,8 @@ void run() {
   LOG_PRINTF("[ota] installing %s, heap free=%u largest=%u\n", version,
              (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-  // The download needs what an upload needs: the TLS handshake is the peak
-  // (~59 KB, see HEAP_MIN_FREE_BYTES), and the 4 KB Update takes later, for one
-  // flash sector, fits in what the handshake has given back by then.
+  // The same limits as an upload: a connection, plus the 4 KB Update takes for
+  // one flash sector.
   const char *err =
       esp_get_free_heap_size() < HEAP_MIN_FREE_BYTES ||
               heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < HEAP_MIN_LARGEST_BLOCK_BYTES

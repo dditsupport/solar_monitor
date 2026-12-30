@@ -108,7 +108,7 @@ uint8_t  nightly_reboot_start_hour();
 uint8_t  nightly_reboot_end_hour();
 bool     set_nightly_reboot(bool enabled, uint8_t start_hour, uint8_t end_hour);
 
-// Backend host (scheme + host + optional port, e.g. "https://solar.aromen.biz").
+// Backend host (scheme + host + optional port, e.g. "http://solar.aromen.biz").
 // Empty string means "use INGEST_HOST_DEFAULT compiled into config.h".
 // Updated at runtime via BLE (Server Config characteristic).
 String ingest_host();

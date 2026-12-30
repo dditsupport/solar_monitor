@@ -1,7 +1,7 @@
 <?php
 // Device-facing ingest endpoint. Accepts two auth modes:
-//   1. X-Device-Token header (the shared DEVICE_TOKEN constant). The firmware
-//      uses this — it's the only secret a headless ESP32 can hold.
+//   1. A request encrypted and signed with DEVICE_TOKEN (_sealed.php). The
+//      firmware uses this — it's the only secret a headless ESP32 can hold.
 //   2. Cookie session + X-CSRF header. The Android app uses this when
 //      relaying rows it pulled off a device over BLE, so the phone never
 //      needs to know the global device token.
@@ -11,14 +11,16 @@ declare(strict_types=1);
 require_once __DIR__ . '/_db.php';
 require_once __DIR__ . '/_energy.php';
 require_once __DIR__ . '/_fw.php';
+require_once __DIR__ . '/_sealed.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     json_response(405, ['ok' => false, 'error' => 'method_not_allowed']);
 }
 
-// Try device-token first (firmware path); fall back to session+CSRF (app
-// relay path). Either is sufficient; rejecting only if both fail.
-$device_token_ok = hash_equals(DEVICE_TOKEN, (string)($_SERVER['HTTP_X_DEVICE_TOKEN'] ?? ''));
+// An encrypted request comes from a device (firmware path); anything else needs
+// session+CSRF (app relay path).
+$sealed          = sealed_request();
+$device_token_ok = $sealed !== null;
 $session_user    = $device_token_ok ? null : current_user();
 if (!$device_token_ok) {
     if (!$session_user) {
@@ -30,7 +32,7 @@ if (!$device_token_ok) {
     }
 }
 
-$body = json_body();
+$body = $sealed ?? json_body();
 if (!$body) {
     log_ingest(null, 0, 0, 'invalid_json', 'empty or unparseable body');
     json_response(400, ['ok' => false, 'error' => 'invalid_json']);

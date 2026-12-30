@@ -83,7 +83,10 @@ function json_response(int $code, array $data): never {
     http_response_code($code);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
-    echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $text = json_encode($data, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    // Set by sealed_request(): a device's reply is encrypted.
+    $iv = $GLOBALS['sealed_reply_to'] ?? null;
+    echo $iv === null ? $text : sealed_reply($text, $iv);
     exit;
 }
 
@@ -96,14 +99,6 @@ function json_body(): array {
         return [];
     }
     return is_array($doc) ? $doc : [];
-}
-
-/* ---------- Device auth (X-Device-Token) ---------- */
-function require_device_auth(): void {
-    $sent = $_SERVER['HTTP_X_DEVICE_TOKEN'] ?? '';
-    if (!hash_equals(DEVICE_TOKEN, $sent)) {
-        json_response(401, ['ok' => false, 'error' => 'unauthorized']);
-    }
 }
 
 /* ---------- Browser sessions ---------- */
