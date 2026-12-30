@@ -62,7 +62,7 @@ struct SharedState {
   bool setup_ap = false;         // Wi-Fi setup hotspot open (setup_ap.cpp)
 };
 
-// Global state and mutex (defined in solar_monitor_SSD1306_ds1307.ino).
+// Global state and mutex (defined in the .ino).
 extern SharedState g_state;
 extern SemaphoreHandle_t g_state_mutex;
 

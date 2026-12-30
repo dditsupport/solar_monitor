@@ -303,7 +303,7 @@ static uint64_t s_last_post_us = 0;
 // RTC drift monitoring. Once per RTC_DRIFT_LOG_INTERVAL_SEC we capture the
 // signed difference (RTC epoch - NTP epoch) just before any writeback, and
 // stash it to be reported to the server on the next ingest POST. Positive =
-// the DS1307 is running ahead of true time; negative = behind. Growing
+// the RTC is running ahead of true time; negative = behind. Growing
 // magnitude flags a failing RTC crystal or dying backup battery.
 static uint64_t s_last_drift_us  = 0;
 static bool     s_drift_pending  = false;
@@ -355,7 +355,7 @@ static bool ntp_sync_if_due() {
         g_state.wall_clock_known = true;
         state_unlock();
       }
-      // Mirror NTP-corrected time into the DS1307 so it stays accurate
+      // Mirror NTP-corrected time into the RTC so it stays accurate
       // across power loss. Skip the write if the RTC is already within
       // the small drift threshold to limit flash/I2C traffic.
       time_t rtc_now = rtc::read_epoch();
@@ -488,8 +488,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
          (uint64_t)CONFIG_HEARTBEAT_SEC * 1000000ULL);
     if (!heartbeat_due) {
       // Nothing was sent, so nothing is acked. Reporting snapshot_seq here made
-      // run_cycle() "truncate" the log on every idle cycle — a full rewrite of
-      // /log.csv every 2 min whenever it held rows above the snapshot.
+      // run_cycle() "truncate" the log on every idle cycle.
       out_acked_seq = 0;
       return true;  // recently POSTed, truly nothing to send
     }
@@ -749,7 +748,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     }
   }
 
-  // Server-time fallback: if neither the DS1307 nor NTP gave us a wall
+  // Server-time fallback: if neither the RTC nor NTP gave us a wall
   // clock, seed time_source from the server's response. The server
   // returns server_time as an ISO 8601 string (MilesWeb is in UTC by
   // default; APP_TIMEZONE in secrets.php can change that).
@@ -762,7 +761,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
         state_unlock();
       }
       // Persist into the RTC if it's present (even if it had been marked
-      // unavailable due to lost-power; this clears the clock-halt bit).
+      // unavailable due to lost-power; this clears its "time is invalid" flag).
       rtc::write_epoch(srv_epoch);
       LOG_PRINTF("[wifi] wall clock seeded from server_time: %s\n", srv_time);
     }
@@ -940,15 +939,21 @@ bool run_cycle() {
     uint64_t acked = 0;
     if (!post_batch(snapshot, acked)) break;
     if (acked > 0) {
-      storage::truncate_up_to(acked);
+      // Not cleared: the same rows would be sent again at once, over and over.
+      // Stop here; the next cycle retries.
+      if (!storage::truncate_up_to(acked)) {
+        LOG_PRINTLN("[wifi] log not cleared, trying again next cycle");
+        break;
+      }
       // Prune boot_history: any entry older than the oldest remaining row's
       // boot_id is no longer needed (server has it, device won't re-send).
-      // If /log.csv is now empty, prune everything older than the current
-      // boot so boot_history collapses to just {current_boot}.
+      // The first row is the oldest, so one row is enough: reading them all
+      // here meant re-reading the whole log after every batch. With no rows
+      // left, everything before the current boot goes.
       uint32_t min_keep = storage::boot_id();
       storage::stream_rows_up_to(UINT64_MAX, [&](const storage::RowFields &r) -> bool {
         if (r.boot_id < min_keep) min_keep = r.boot_id;
-        return true;
+        return false;
       });
       storage::prune_boot_history_below(min_keep);
 

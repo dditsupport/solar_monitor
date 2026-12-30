@@ -1,7 +1,7 @@
 #pragma once
 
 // ---------- Identity / build ----------
-#define FW_VERSION              "1.2.2"
+#define FW_VERSION              "1.3.0"
 
 // ---------- Backend ----------
 // The ingest endpoint URL is split into two parts:
@@ -103,7 +103,7 @@
 #define TCP_CONNECT_TIMEOUT_MS  5000
 #define TLS_HANDSHAKE_TIMEOUT_S 8
 
-// Heartbeat: even when /log.csv is empty, force a POST at least this often so
+// Heartbeat: even when nothing is waiting to be sent, force a POST at least this often so
 // the server can push log_interval_sec / server_time / future config knobs.
 // Also fires once on first Wi-Fi cycle after boot, so a fresh device picks
 // up server-side cadence within seconds of getting online.
@@ -135,8 +135,10 @@
 #define MAX_BOOT_HISTORY        32        // circular buffer entries
 #define MAX_WIFI_CREDS          1         // only one network at a time
 #define SEQ_HWM_STRIDE          10        // NVS write batching for last_seq
-#define BUFFER_FREE_MIN_BYTES   (150 * 1024UL)
-#define BUFFER_FREE_MIN_PCT     10        // also keep >= 10% free
+// Storage counts as full below this much free space (whichever is larger). It
+// only has to cover LittleFS's own needs and one LOG_SEGMENT_BYTES rewrite.
+#define BUFFER_FREE_MIN_BYTES   (48 * 1024UL)
+#define BUFFER_FREE_MIN_PCT     5
 #define MAX_SCAN_RESULTS        12        // top-N APs returned over BLE
 
 // ---------- Fault thresholds ----------
@@ -468,11 +470,16 @@
 #define BLE_AUTH_NONCE_LEN      16       // random challenge length in bytes
 
 // ---------- Files ----------
-#define LOG_PATH                "/log.csv"
-#define LOG_TMP_PATH            "/log.tmp"
+// Unsent readings are kept in small files in this folder (see storage.cpp).
+#define LOG_DIR                 "/log"
+#define LOG_TMP_PATH            "/log/tmp"
+#define LOG_SEGMENT_BYTES       (16 * 1024UL)   // ~230 rows, about 2.5 days at 15 min
+// Readings that could not be uploaded are kept this long, then the oldest are
+// erased. A full storage erases the oldest earlier; logging never stops.
+#define LOG_KEEP_DAYS           60
 
 // ---------- Task config ----------
-#define SAMPLING_TASK_STACK     6144
+#define SAMPLING_TASK_STACK     7168      // also erases old log files (append_next_row)
 #define CONN_TASK_STACK         12288
 #define SAMPLING_TASK_PRIO      3
 #define CONN_TASK_PRIO          2

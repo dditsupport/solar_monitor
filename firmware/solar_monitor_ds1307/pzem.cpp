@@ -24,7 +24,7 @@ void begin() {
 // [host-test begin]
 // Whether one reading can be real (see the PZEM plausibility gate in
 // config.h). NaN and +/-inf are rejected too: isnan() alone let inf through,
-// and an "inf" row in /log.csv can never be parsed or sent.
+// and an "inf" row in the log can never be parsed or sent.
 bool plausible(float v, float i, float p, float e_wh, float pf, float hz) {
   if (!isfinite(v) || !isfinite(i) || !isfinite(p) || !isfinite(e_wh) ||
       !isfinite(pf) || !isfinite(hz)) return false;

@@ -314,11 +314,11 @@ class SetTimeCallbacks : public NimBLECharacteristicCallbacks {
         g_state.wall_clock_known = true;
         state_unlock();
       }
-      // Phone time is less authoritative than NTP, but if the DS3231 lost
+      // Phone time is less authoritative than NTP, but if the RTC lost
       // power (or isn't present), seeding it from the phone is still better
-      // than nothing. RTClib's adjust() clears the OSF.
+      // than nothing. RTClib's adjust() clears its "time is invalid" flag.
       if (!rtc::available() && rtc::write_epoch(epoch)) {
-        LOG_PRINTLN("[ble] DS3231 seeded from phone time");
+        LOG_PRINTLN("[ble] RTC seeded from phone time");
       }
       LOG_PRINTF("[ble] wall clock set to %ld\n", (long)epoch);
     }
@@ -344,16 +344,16 @@ class StreamCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
-// The phone's Sync Ack is applied by the connectivity task, not here. The
-// truncate behind it rewrites all of /log.csv, which after a long offline spell
-// is the biggest file this device ever has — run inside this NimBLE write
-// callback it stalled the BLE host long enough to fail the write (GATT_ERROR),
+// The phone's Sync Ack is applied by the connectivity task, not here. Clearing
+// the log behind it reads and deletes files, which after a long offline spell
+// is a lot of flash work — run inside this NimBLE write callback it stalled
+// the BLE host long enough to fail the write (GATT_ERROR),
 // the same reason the factory reset and PZEM reset are deferred. 64-bit, so it
 // is guarded rather than just volatile.
 static portMUX_TYPE s_ack_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t s_pending_ack = 0;   // 0 = nothing pending
 // A {"cmd":"seq_base"} from the app, applied on the connectivity task for the
-// same reason (it rewrites /log.csv). Guarded by s_ack_mux too.
+// same reason (it rewrites the log files). Guarded by s_ack_mux too.
 static bool s_seq_base_pending = false;
 static uint64_t s_pending_seq_base = 0;
 
