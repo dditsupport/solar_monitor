@@ -45,7 +45,9 @@ define('APP_TIMEZONE', 'Asia/Kolkata');
 define('DEFAULT_LOG_INTERVAL_SEC', 900);
 define('SESSION_LIFETIME', 3600);
 PHP
-SOLAR_SECRETS_PATH="$WORK/secrets.php" php -S "127.0.0.1:$WEB_PORT" -t "$ROOT/backend/public_html" >"$WORK/php.log" 2>&1 &
+# A copy, because the dashboard scenarios put an APK into the site.
+cp -r "$ROOT/backend/public_html" "$WORK/www"
+SOLAR_SECRETS_PATH="$WORK/secrets.php" php -S "127.0.0.1:$WEB_PORT" -t "$WORK/www" >"$WORK/php.log" 2>&1 &
 PHP_PID=$!
 sleep 1
 
@@ -74,7 +76,7 @@ fi
 if node -e "require(process.env.PLAYWRIGHT || 'playwright')" 2>/dev/null; then
   echo "== dashboard scenarios"
   python3 "$HERE/seed_dashboard.py" | "${M[@]}" solar_test
-  node "$HERE/ui_test.js" || status=1
+  SM_WWW="$WORK/www" node "$HERE/ui_test.js" || status=1
 else
   echo "== dashboard scenarios SKIPPED (node + playwright not found)"
 fi

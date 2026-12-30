@@ -30,7 +30,7 @@ function try_password_login(string $u, #[\SensitiveParameter] string $p): ?strin
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Solar Monitor — sign in</title>
-<link rel="stylesheet" href="/dashboard/assets/style.css?v=18">
+<link rel="stylesheet" href="/dashboard/assets/style.css?v=19">
 </head><body class="auth">
 <form method="post" class="card login">
   <div class="logo"><?= ui_icon('sun') ?></div>
@@ -44,4 +44,5 @@ function try_password_login(string $u, #[\SensitiveParameter] string $p): ?strin
   </label>
   <button type="submit">Sign in</button>
 </form>
+<?= ui_app_footer() ?>
 </body></html>

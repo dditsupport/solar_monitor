@@ -170,7 +170,7 @@ check("owner deletes her device", code == 200 and sql("SELECT COUNT(*) FROM ener
 code, page = alice.req("/dashboard/devices.php", full=True)
 check("devices page opens for a non-admin owner", code == 200 and "dev-a" in str(page) and "select class=\"owner\"" not in str(page), code)
 code, page = adm.req("/admin/devices.php", full=True)
-check("old admin devices page redirects to the shared page", code == 200 and "All devices" in str(page), code)
+check("old admin devices page redirects to the shared page", code == 200 and 'select class="owner"' in str(page), code)
 
 # ---------- 6c. Reset PZEM from the web: queued, sent on the next Wi-Fi sync ---------
 code, j = md(alice, t["csrf"], action="reset_pzem", device_id="dev-a")

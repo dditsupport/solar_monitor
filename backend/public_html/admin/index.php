@@ -21,17 +21,9 @@ $recent = $pdo->query(
 <!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Solar Monitor — admin</title>
-<link rel="stylesheet" href="/dashboard/assets/style.css?v=18">
+<link rel="stylesheet" href="/dashboard/assets/style.css?v=19">
 </head><body>
-<header class="topbar">
-  <div class="brand"><span class="logo"><?= ui_icon('shield') ?></span>Admin <small>overview</small></div>
-  <div class="user">
-    <a href="/dashboard/"><?= ui_icon('home') ?>Dashboard</a>
-    <a href="/admin/users.php"><?= ui_icon('users') ?>Users</a>
-    <a href="/dashboard/devices.php"><?= ui_icon('device') ?>Devices</a>
-    <a href="/api/logout.php"><?= ui_icon('logout') ?>Sign out</a>
-  </div>
-</header>
+<?= ui_topbar('admin', $user) ?>
 <main class="container">
   <section class="cards stats">
     <div class="stat"><span>Users</span><b><?= (int)$stats['user_count'] ?></b></div>
@@ -58,4 +50,5 @@ $recent = $pdo->query(
     </table>
   </section>
 </main>
+<?= ui_app_footer() ?>
 </body></html>

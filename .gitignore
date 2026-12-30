@@ -23,3 +23,6 @@ venv/
 
 # Backend: real secrets never leave the host
 backend/public_html/_config/secrets.php
+
+# The Android app offered for download on the website is uploaded by hand
+backend/public_html/app/*.apk

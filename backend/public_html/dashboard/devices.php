@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/../api/_db.php';
 require_once __DIR__ . '/../api/_ui.php';
+require_once __DIR__ . '/../api/_fw.php';
 // Device settings. Each owner manages their own devices here; admins see every
 // device and also choose its owner. api/manage_devices.php enforces the same
 // rule, so hiding a control is never the only check.
@@ -46,6 +47,18 @@ try {
     }
 } catch (Throwable $e) { /* no device_commands table yet */ }
 
+// Firmware update state per device; null before migration 013 is run.
+$fw_status = null;
+try {
+    $fw_status = [];
+    foreach ($pdo->query('SELECT device_id, fw_version, fw_variant, ota_slot, ota_version, ota_result
+                            FROM device_meta') as $row) {
+        $fw_status[$row['device_id']] = fw_status($row);
+    }
+} catch (PDOException) {
+    $fw_status = null;
+}
+
 $users = $is_admin ? $pdo->query('SELECT id, username FROM users ORDER BY username')->fetchAll() : [];
 
 // Explains the repurposed capacity_kw column in the UI.
@@ -69,23 +82,31 @@ $MAINT_HELP = "Blank = leave the device on its own default. Nightly reboot: 1 = 
 <title>Solar Monitor — devices</title>
 <meta name="theme-color" content="#f6fbf2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#101510" media="(prefers-color-scheme: dark)">
-<link rel="stylesheet" href="/dashboard/assets/style.css?v=18">
+<link rel="stylesheet" href="/dashboard/assets/style.css?v=19">
 </head><body>
 
-<header class="topbar">
-  <div class="brand"><span class="logo"><?= ui_icon('device') ?></span><?= $is_admin ? 'All devices' : 'My devices' ?></div>
-  <div class="user">
-    <span class="who">Signed in as <b><?= h($user['username']) ?></b></span>
-    <a href="/dashboard/"><?= ui_icon('home') ?>Dashboard</a>
-    <a href="/dashboard/report.php"><?= ui_icon('chart') ?>Reports</a>
-    <?php if ($is_admin): ?>
-      <a href="/admin/"><?= ui_icon('shield') ?>Admin</a>
-    <?php endif; ?>
-    <a href="/api/logout.php"><?= ui_icon('logout') ?>Sign out</a>
-  </div>
-</header>
+<?= ui_topbar('devices', $user) ?>
 
 <main class="container">
+<?php if ($is_admin && $fw_status !== null): ?>
+  <section class="card fw-card">
+    <h2 class="sec"><span class="badge tint-primary"><?= ui_icon('download') ?></span><span class="t">Firmware</span></h2>
+    <p class="muted">The current update file for each type of device. Uploading installs nothing yet:
+      press Update on a device below.</p>
+    <ul class="fw-files">
+      <?php foreach (FW_VARIANTS as $variant => $name): $fw = fw_info($variant); ?>
+        <li><span><?= h($name) ?></span>
+          <?php if ($fw): ?><b><?= h($fw['version']) ?></b><small><?= h($fw['uploaded_at']) ?></small>
+          <?php else: ?><small>no file yet</small><?php endif; ?></li>
+      <?php endforeach; ?>
+    </ul>
+    <div class="dev-line">
+      <input type="file" id="fw-file" accept=".bin" aria-label="Firmware file (.bin)">
+      <button id="fw-upload">Upload</button>
+    </div>
+    <p class="dev-msg" id="fw-msg" role="status" aria-live="polite"></p>
+  </section>
+<?php endif; ?>
 <?php if (!$devices): ?>
   <div class="card empty">
     <p>You don't have any devices yet.</p>
@@ -182,6 +203,14 @@ $MAINT_HELP = "Blank = leave the device on its own default. Nightly reboot: 1 = 
       <span class="m"><span>Rows</span><b><?= number_format((int)($d['total_readings'] ?? 0)) ?></b></span>
     </div>
 
+    <?php if ($fw_status !== null): ?>
+    <h3>Firmware update</h3>
+    <div class="dev-line dev-fw" data-fw="<?= h(json_encode($fw_status[$d['device_id']] ?? fw_status([]))) ?>">
+      <span class="fw-text"></span>
+      <?php if ($is_admin): ?><button class="fw-go" hidden></button><?php endif; ?>
+    </div>
+    <?php endif; ?>
+
     <h3>PZEM energy counter</h3>
     <div class="dev-line dev-pzem">
       <button class="tonal reset-pzem" title="Zero the PZEM's cumulative energy counter, e.g. after replacing it.">Reset PZEM to 0</button>
@@ -277,6 +306,49 @@ on('button.set-maint', async dev => {
   }), 'Saved. Takes effect on the device\'s next sync.');
 });
 
+// Firmware update. Only admins have the button; api/manage_devices.php checks too.
+function showFw(row, fw){
+  row.dataset.fw = JSON.stringify(fw);
+  row.querySelector('.fw-text').textContent = fw.text;
+  row.querySelector('.fw-text').className = 'fw-text fw-' + fw.state;
+  const btn = row.querySelector('.fw-go');
+  if (!btn) return;
+  btn.hidden = !['available', 'failed', 'waiting'].includes(fw.state);
+  btn.className = 'fw-go' + (fw.state === 'waiting' ? ' tonal' : '');
+  btn.textContent = { waiting: 'Cancel', failed: 'Try again' }[fw.state] || 'Update to ' + fw.version;
+}
+document.querySelectorAll('.dev-fw').forEach(row => showFw(row, JSON.parse(row.dataset.fw)));
+
+on('button.fw-go', async dev => {
+  const row = dev.querySelector('.dev-fw');
+  const waiting = JSON.parse(row.dataset.fw).state === 'waiting';
+  const r = await manage(waiting ? 'cancel_update' : 'update_firmware', { device_id: dev.dataset.id });
+  if (r.ok) showFw(row, r.fw);
+  say(dev, r, waiting ? 'Update cancelled.' : 'Update queued.');
+});
+
+const FW_ERRORS = {
+  no_file: 'choose a .bin file first',
+  not_firmware: 'this is not an app file for this ESP32. Use the *.ino.bin file from "Export Compiled Binary", not the merged or bootloader one',
+  too_big: 'the file does not fit an update slot (1664 KB)',
+  no_version: 'this is not Solar Monitor firmware 1.3.0 or newer',
+  unknown_variant: 'the website does not know this type of device',
+  wrong_token: 'it was built with another DEVICE_TOKEN than this server uses, so an updated device could not upload any more',
+  secrets_inside_web_folder: 'move secrets.php out of the web folder first (backend/README.md)',
+  folder_not_writable: 'the server cannot write to the firmware folder next to secrets.php',
+};
+document.getElementById('fw-upload')?.addEventListener('click', async e => {
+  const file = document.getElementById('fw-file').files[0], msg = document.getElementById('fw-msg');
+  msg.className = 'dev-msg';
+  msg.textContent = 'Uploading\u2026';
+  e.target.disabled = true;
+  const r = await manage('upload_firmware', file ? { file } : {});
+  e.target.disabled = false;
+  if (r.ok) { location.reload(); return; }      // versions and buttons change everywhere
+  msg.className = 'dev-msg bad';
+  msg.textContent = 'Not uploaded: ' + (FW_ERRORS[r.error] || r.error) + '.';
+});
+
 on('button.release', async dev => {
   if (!confirm('Release this device from your account? Its readings stay; you can claim it again from the app.')) return;
   const r = await manage('bind', { device_id: dev.dataset.id, user_id: '' });
@@ -305,4 +377,5 @@ on('button.delete-device', async dev => {
   if (r.ok) dev.remove(); else say(dev, r, '');
 });
 </script>
+<?= ui_app_footer() ?>
 </body></html>
