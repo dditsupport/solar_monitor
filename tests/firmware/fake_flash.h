@@ -62,6 +62,8 @@ class String {
   void remove(unsigned i) { s_.resize(i); }
   bool operator==(const char *o) const { return s_ == o; }
   String operator+(const char *o) const { return String((s_ + o).c_str()); }
+  String substring(unsigned from) const { return String(s_.substr(from).c_str()); }
+  friend String operator+(const char *a, const String &b) { return String((a + b.s_).c_str()); }
  private:
   std::string s_;
 };

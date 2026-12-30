@@ -23,7 +23,7 @@ tests/android/run.sh      # app sync logic on the JVM
 
 | Suite | Covers | Needs |
 |---|---|---|
-| `backend/` | 83 API checks: implausible readings skipped on ingest (but acked) and cleaned by migration 011, device owners manage their own devices (rename, meter baseline, interval, maintenance, release, delete) and nobody else's, Reset PZEM queued from the web and delivered on the device's Wi-Fi sync only until it confirms, ingest, counter resets, PZEM swap, row timestamps, seq renumbering (flash erase, clash backstop), CSRF, device claiming, admin notes / interval, MySQL time zone. 46 checks of the firmware update: the device's real `ota.cpp`, compiled for the PC, downloads from the real `api/firmware.php` (right file installed; cut, changed or wrongly signed download, wrong variant and a full slot refused with nothing changed; trial version confirmed by an upload, or given up after 15 minutes; went-back report; server file checks; uploads before migration 013, 013 run twice). 31 browser checks: one top bar on all five signed-in pages, firmware card (admins only) and every state of the update field, app download link only with the APK there, an owner saves her device and queues Reset PZEM, section order, ranges, Peak, readings table, Meter reading, phone layout (no sideways scroll, charts keep a real plot), slow-response race, session expiry. | `mariadb-server`, `php` with `pdo_mysql`, `python3`, `g++`, `libmbedtls-dev`. Dashboard part: `node` + `playwright` (skipped without them). |
+| `backend/` | 83 API checks: implausible readings skipped on ingest (but acked) and cleaned by migration 011, device owners manage their own devices (rename, meter baseline, interval, maintenance, release, delete) and nobody else's, Reset PZEM queued from the web and delivered on the device's Wi-Fi sync only until it confirms, ingest, counter resets, PZEM swap, row timestamps, seq renumbering (flash erase, clash backstop), CSRF, device claiming, admin notes / interval, MySQL time zone. 57 checks of the device's real `server_link.cpp` and `ota.cpp`, compiled for the PC, against the PHP: encrypted uploads (every text length; a changed, old, forged or unencrypted upload or reply refused, another board's MAC refused) and the firmware update, which downloads from the real `api/firmware.php` (right file installed; cut, changed or wrongly signed download, wrong variant and a full slot refused with nothing changed; trial version confirmed by an upload, or given up after 15 minutes; went-back report; server file checks; uploads before migration 013, 013 run twice). 31 browser checks: one top bar on all five signed-in pages, firmware card (admins only) and every state of the update field, app download link only with the APK there, an owner saves her device and queues Reset PZEM, section order, ranges, Peak, readings table, Meter reading, phone layout (no sideways scroll, charts keep a real plot), slow-response race, session expiry. | `mariadb-server`, `php` with `pdo_mysql`, `python3` with `cryptography`, `g++`, `libmbedtls-dev`. Dashboard part: `node` + `playwright` (skipped without them). |
 | `firmware/` | Date maths vs the C library for every day 1970–2105, ISO-8601 parsing, log row parse / format / renumber, the real `storage.cpp` on a pretend 640 KB flash (15,000 rows on a full storage, the 60-day limit without a trusted clock, a power cut or a failed write at every step, renumbering cut at each of its steps; no acknowledged-but-unsent or silently lost row), the PZEM plausibility gate (the field garbage rows rejected, real day / night rows kept, energy-jump guard), BOOT button gestures (factory erase vs Wi-Fi reset), the setup hotspot's close rule, the Wi-Fi disconnect-reason texts, and the real `run_scan()` against a crowded fake scan (BLE scan JSON keeps `s`/`r`/`e`, adds `c`/`a`, strongest first, never over the 512-byte BLE value limit). Runs for all four variants (incl. the Wi-Fi test build), and checks the Wi-Fi test build is still in step with `solar_monitor_ds1307` (only its fake `pzem` / `rtc` / `coin_cell`, `identity.cpp`, `FW_VERSION`, `FW_VARIANT` and `.ino` may differ). Plus the setup hotspot's page in a phone-sized browser (light / dark) against mocked device endpoints: network list (a name with HTML in it stays text), short / wrong password, connected, hidden network, no sideways scroll. | `g++`, `python3`; page check: `node` + `playwright` (skipped without them) |
 | `android/` | 31 tests on the app's real `DeviceSyncer.kt`, `CloudSignIn.kt`, `DashboardRanges.kt` (Cloud tab ranges, labels and numbers, kept in step with the web dashboard) and JSON models: Live Readings as the firmware sends them, sign-in check before any device is read (live session, renewed with the saved sign-in, none saved, rejected password forgotten, offline), 500-row chunks, partial failure, network error, no ack without acceptance, row timestamps, flash-erase renumbering, clash after accepted chunks, no endless retry, unchanged API JSON keys, and no ack for a Bluetooth dump that lost pieces (re-read once; firmware 1.1.0 checked against `expected_row_count`), a device is read even when it reports `unsynced_count` 0, and an upload is announced so the Cloud tab reloads (one that the server refused is not). The app files it compiles must be warning-free. | JDK 17+, Gradle 9.x (downloads Kotlin from Maven Central on first run) |
 
@@ -43,7 +43,10 @@ update slot; the IDE shows a larger maximum).
 
 Deploy in this order:
 
-1. Upload `backend/public_html` to the server.
+1. Sync every device until its unsynced count is **0** (serial `INFO`, or Device in
+   the app). Firmware before 1.4.0 cannot upload over Wi-Fi to the new website, and
+   step 4 erases what is left; the app can still sync such a device.
+   Then upload `backend/public_html` to the server.
 2. phpMyAdmin → SQL tab → run `backend/migrations/009_energy_resets_and_cleanup.sql` **once**
    (if not done yet), then `backend/migrations/010_device_commands.sql` **once**
    (needed for Reset PZEM on the Devices page), then
@@ -55,8 +58,9 @@ Deploy in this order:
    (drops the two radio-rest columns the new files no longer use), then
    `backend/migrations/013_firmware_update.sql` (firmware update columns; may be
    run twice).
-3. On each device, check that the unsynced count is **0** (serial `INFO`, or
-   Device in the app). Then flash firmware **1.3.0** over USB: it changes the
+3. `curl -i http://<your-site>/api/ingest.php` answers `405`. If it answers `301`,
+   see "Plain `http://`" in `backend/README.md`.
+4. Flash firmware **1.4.0** on each device over USB. Coming from 1.2.x it changes the
    flash layout, so rows not yet uploaded are erased.
 4. Install the new app build.
 
@@ -269,7 +273,7 @@ rated wattage as the reference: its real power changes with the mains voltage.
 
 - [ ] Wiring matches [`PINOUT.md`](PINOUT.md), with no loose terminals.
 - [ ] CR2032 fitted the right way round.
-- [ ] Firmware 1.3.0 or newer, of the right variant, flashed.
+- [ ] Firmware 1.4.0 or newer, of the right variant, flashed.
 
 **With the app**
 

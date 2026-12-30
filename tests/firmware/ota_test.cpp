@@ -1,18 +1,25 @@
-// The device side of a firmware update on a PC: the real ota.cpp with a small
-// HTTP client, against a running api/firmware.php. Driven by
+// The device's side of the website on a PC: the real ota.cpp and server_link.cpp
+// with a small HTTP client, against the running PHP. Driven by
 // tests/backend/ota_test.py, which also breaks the connection in various ways.
 //
 //   ota_test <version> <file for the installed image>
+//   ota_test --post <path>   send stdin encrypted, print the status and the
+//                            decrypted reply, or "refused"
+//   ota_test --seal          stdin's lines encrypted, each in a buffer that just fits
 // Environment: OTA_HOST (http://127.0.0.1:port), OTA_DEVICE, OTA_ROOT (folder),
 //   OTA_FLIP / OTA_CUT = byte of the body to damage / to stop at,
-//   OTA_HEADER = "Name:value" to replace in the reply, OTA_HEAP = free heap.
+//   OTA_HEADER = "Name:value" to replace in the reply, OTA_HEAP = free heap,
+//   LINK_SAVE / LINK_USE = file to keep the raw reply in / to take it from.
 // Prints "installed" (the device would restart now) or its ota::result().
 #include "fake_flash.h"
 #include <arpa/inet.h>
+#include <iostream>
+#include <iterator>
 #include <map>
 #include <mbedtls/version.h>
 #include <mbedtls/md.h>
 #include <mbedtls/aes.h>
+#include <mbedtls/base64.h>
 #include <mbedtls/sha256.h>
 #if MBEDTLS_VERSION_MAJOR < 3   // the device has 3.x, where these return an error code
 #define mbedtls_sha256_starts mbedtls_sha256_starts_ret
@@ -28,6 +35,12 @@ static void delay(uint32_t ms) { g_ms += ms; }
 static size_t strlcpy_(char *d, const char *s, size_t n) { snprintf(d, n, "%s", s); return strlen(s); }
 #define strlcpy strlcpy_
 static uint32_t esp_random() { return ((uint32_t)rand() << 16) ^ rand(); }
+static void esp_fill_random(void *p, size_t n) { while (n--) ((uint8_t *)p)[n] = rand() >> 7; }
+#define ESP_MAC_WIFI_STA 0
+static int esp_read_mac(uint8_t *m, int) {   // ends in the digits of the device id, as on a board
+  std::string id = getenv("OTA_DEVICE"); unsigned v = strtoul(id.substr(id.size() - 6).c_str(), nullptr, 16);
+  uint8_t b[6] = {0xa0, 0xb1, 0xc2, (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v}; memcpy(m, b, 6); return 0;
+}
 static uint32_t esp_get_free_heap_size() { return env("OTA_HEAP", 72000); }
 static uint32_t esp_get_minimum_free_heap_size() { return 13000; }
 #define MALLOC_CAP_8BIT 0
@@ -83,14 +96,12 @@ class NetworkClient {
  private:
   int fd_ = -1; std::string buf_; long at_ = 0;
 };
-struct WiFiClientSecure : NetworkClient { void setInsecure() {} void setHandshakeTimeout(int) {} };
 struct { bool isConnected() { return true; } } WiFi;
 
 class HTTPClient {
  public:
   void setConnectTimeout(int) {} void setTimeout(int) {} void useHTTP10(bool) {} void end() {}
   bool begin(String url) { return parse(url.c_str(), own_); }
-  bool begin(WiFiClientSecure &c, String url) { return parse(url.c_str(), c); }
   void addHeader(const char *k, const char *v) { req_ += std::string(k) + ": " + v + "\r\n"; }
   void collectHeaders(const char **, int) {}
   int POST(uint8_t *b, int n) {
@@ -107,6 +118,11 @@ class HTTPClient {
   }
   String header(const char *k) { return String(got_[k].c_str()); }
   NetworkClient *getStreamPtr() { return c_; }
+  String getString() {
+    std::string s; uint8_t b[512]; int n;
+    while (c_->available() && (n = c_->read(b, sizeof b)) > 0) s.append((char *)b, n);
+    return String(s.c_str());
+  }
  private:
   bool parse(const std::string &u, NetworkClient &c) {
     c_ = &c; size_t s = u.find("://") + 3, p = u.find('/', s), q = u.find(':', s);
@@ -124,6 +140,7 @@ struct {                             // the other app slot: visible only after e
   void abort() {}
 } Update;
 
+#include "server_link.cpp"
 #include "ota.cpp"
 
 namespace identity { const String &device_id() { static String s(getenv("OTA_DEVICE")); return s; } }
@@ -132,9 +149,35 @@ namespace time_source { uint64_t monotonic_us() { return g_ms * 1000ULL + 1; } }
 namespace ble_service { bool is_connected() { return false; } }
 namespace setup_ap { bool active() { return false; } }
 
+static int link_main(const std::string &mode, const char *path) {
+  static char buf[POST_BODY_BUF_BYTES];
+  char iv[33];
+  if (mode == "--seal") {
+    for (std::string line; std::getline(std::cin, line);) {
+      size_t cap = server_link::sealed_size(line.size());
+      std::vector<char> b(cap + 1, '#');
+      memcpy(b.data(), line.data(), line.size());
+      if (server_link::seal(b.data(), line.size(), cap - 1, iv) != 0) return 1;
+      if (server_link::seal(b.data(), line.size(), cap, iv) != cap || b[cap] != '#') return 1;
+      printf("%.*s\n", (int)cap, b.data());
+    }
+    return 0;
+  }
+  std::string in((std::istreambuf_iterator<char>(std::cin)), {});
+  memcpy(buf, in.data(), in.size());
+  size_t n = server_link::seal(buf, in.size(), sizeof buf, iv);
+  HTTPClient http; http.begin(server_link::url(path));
+  int code = http.POST((uint8_t *)buf, n);
+  String reply = http.getString();
+  if (const char *f = getenv("LINK_SAVE")) spew(f, reply.c_str());
+  if (const char *f = getenv("LINK_USE")) reply = String(slurp(f).c_str());
+  printf("%d %s\n", code, server_link::open(reply, iv, buf, sizeof buf) ? buf : "refused");
+  return 0;
+}
+
 int main(int argc, char **argv) {
-  (void)argc;
   srand(time(nullptr) ^ getpid());
+  if (argv[1][0] == '-') return link_main(argv[1], argc > 2 ? argv[2] : "");
   g_root = getenv("OTA_ROOT"); g_image_path = argv[2];
   sfs::create_directories(g_root + "/nvs");
   ota::begin();

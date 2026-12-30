@@ -27,7 +27,7 @@
 //                        sets the real layout, 2 app slots of 1664 KB + 640 KB
 //                        for unsent readings
 //   Erase All Flash    : Disabled (Enabled wipes the settings and unsent readings)
-// Size limit           : 1703936 bytes, one app slot (1.3.0 uses about 1.55 MB)
+// Size limit           : 1703936 bytes, one app slot (1.4.0 uses about 1.55 MB)
 //
 // Updating a device    : over Wi-Fi from the website, Devices page (see ota.h).
 //   A device that still has 1.2.x or older needs one USB upload first. That

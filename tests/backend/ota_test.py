@@ -5,7 +5,9 @@ tests/firmware/ota_test.cpp) from the real api/firmware.php. Run by run.sh.
 Environment: as api_test.py, plus OTA_BIN (the built program), SM_WORK (folder
 of the test's secrets.php) and SM_SCHEMA_013 (migration 013).
 """
-import hashlib, http.cookiejar, json, os, random, subprocess, sys, tempfile, uuid, urllib.parse, urllib.request
+import base64, hashlib, http.cookiejar, json, os, random, subprocess, sys, tempfile, time, uuid, urllib.parse, urllib.request
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools"))
+import sealed
 BASE, SOCK, DB, TOKEN = os.environ["SM_BASE"], os.environ["SM_SOCK"], os.environ["SM_DB"], os.environ["SM_TOKEN"]
 fails = 0
 def check(name, cond, detail=""):
@@ -42,11 +44,16 @@ def image(variant, version, size=1548336, token=TOKEN, chip=b"\0\0", magic=b"\xe
     text = f"SOLARMON-FW:{variant}:{version};\0{token}\0".encode()
     head[5000:5000 + len(text)] = text
     return bytes(head)
+def sealed_post(path, doc, token=TOKEN):
+    """Send as a device does. Returns the decrypted reply, or the file's bytes."""
+    iv, data = sealed.seal_request(token, doc)
+    code, j = send(urllib.request.build_opener(), path, data, {"Content-Type": "application/json"})
+    return code, sealed.open_reply(token, json.dumps(j), iv) if isinstance(j, dict) and "sign" in j else j
 def upload(dev, running, variant="ds1307", slot=1703936, **extra):
     """One upload as the firmware sends it; returns the offered version or None."""
     body = {"device_id": dev, "fw_version": running, "current_boot_id": 1, "current_boot_uptime_sec": 60, "readings": [], **extra}
     if variant: body |= {"fw_variant": variant, "ota_slot": slot}
-    code, j = send(urllib.request.build_opener(), "/api/ingest.php", json.dumps(body).encode(), {"X-Device-Token": TOKEN})
+    code, j = sealed_post("/api/ingest.php", body)
     check_ok = code == 200 and j.get("ok")
     if not check_ok: check(f"upload of {dev} accepted", False, (code, j))
     return j.get("ota")
@@ -130,16 +137,46 @@ for name, env, want in [
         ("a forged checksum", {"OTA_HEADER": "X-Fw-Sha256:" + "0" * 64}, "error:signature"),
         ("a forged size", {"OTA_HEADER": "X-Fw-Size:1000"}, "error:signature"),
         ("no signature", {"OTA_HEADER": "X-Fw-Sign:"}, "error:signature"),
-        ("too little free memory", {"OTA_HEAP": 50000}, "error:memory")]:
+        ("too little free memory", {"OTA_HEAP": 15000}, "error:memory")]:
     got = device(D, "1.3.1", **env)
     check(f"{name}: nothing installed", got == (want, None), got)
 req = {"device_id": D, "variant": "ds1307", "firmware": "1.3.1", "nonce": "0" * 32}
 def raw(token=TOKEN, **ch):
-    return send(urllib.request.build_opener(), "/api/firmware.php", json.dumps(req | ch).encode(), {"X-Device-Token": token})
+    return sealed_post("/api/firmware.php", req | ch, token)
 code, body = raw()
 check("the file travels encrypted", code == 200 and len(body) == len(good) and TOKEN.encode() not in body and b"SOLARMON-FW" not in body, code)
-check("without the device token: refused", raw(token="x")[0] == 401)
+check("with another token: refused", raw(token="x")[0] == 401)
+check("not encrypted: refused", send(urllib.request.build_opener(), "/api/firmware.php", json.dumps(req).encode(), {})[0] == 401)
 check("bad nonce: refused", raw(nonce="zz")[0] == 400)
+
+# ---------- uploads by the real server_link.cpp ------------------------------------------------
+def link(doc, *args, **env):
+    r = subprocess.run([os.environ["OTA_BIN"], *(args or ("--post", "/api/ingest.php"))], text=True, capture_output=True, timeout=120,
+                       input=doc if isinstance(doc, str) else json.dumps(doc), env={"OTA_HOST": BASE, "OTA_DEVICE": D, "OTA_ROOT": root} | {k: str(v) for k, v in env.items()})
+    return r.stdout.strip() + r.stderr
+lines = ['"' + "x" * n + '"' for n in [*range(0, 400), *range(5000, 5010), 6810]]
+out = link("\n".join(lines), "--seal").split("\n")
+check("every length is encrypted so that it can be read back", [json.dumps(sealed.open_request(TOKEN, x)[1]) for x in out] == lines, len(out))
+row = {"boot_id": 1, "V": 230, "I": 1, "P": 230, "Wh": 5, "PF": 1, "Hz": 50}
+def doc(n, **ch): return {"device_id": D, "mac": "a0b1c2aa0001", "fw_version": "1.3.0", "current_boot_id": 1, "current_boot_uptime_sec": 9000,
+                          "readings": [row | {"seq": n + i, "sec": 60 * (n + i)} for i in range(25)], **ch}
+saved, seen = tempfile.mktemp(), "SELECT COUNT(*) FROM solar_readings WHERE device_id='%s'" % D
+got = link(doc(1), LINK_SAVE=saved)
+check("25 readings arrive and the reply is understood", got.startswith("200 {") and json.loads(got[4:])["acked_up_to_seq"] == 25 and sql(seen) == "25", got)
+check("the reply travels encrypted", "acked" not in open(saved).read() and "server_time" not in open(saved).read())
+check("an old reply is refused", link(doc(26), LINK_USE=saved) == "200 refused")
+check("a reply that is not encrypted is refused", [open(saved, "w").write('{"ok":true,"acked_up_to_seq":999}'), link(doc(26), LINK_USE=saved)][1] == "200 refused")
+n = len(sealed.seal_reply(TOKEN, {"ok": True, "acked_up_to_seq": 50, "server_time": "2026-01-01T00:00:00+05:30"}, "0" * 32))
+bad = [i for i in (7, 20, 38, 49, 80, 112, *range(123, n - 2, 9)) if link(doc(26), OTA_FLIP=i) != "200 refused"]
+check("one changed byte in the reply: refused", bad == [], bad)
+iv, data = sealed.seal_request(TOKEN, doc(51))
+bad = [i for i in (7, 38, 49, 112, *range(123, len(data) - 2, 97))
+       if send(urllib.request.build_opener(), "/api/ingest.php", data[:i] + (b"A" if data[i:i+1] != b"A" else b"B") + data[i+1:], {})[0] != 401]
+check("one changed byte in an upload: refused, nothing stored", bad == [] and sql(seen) == "50", (bad, sql(seen)))
+check("a wrong key: refused", sealed_post("/api/ingest.php", doc(51), "other")[0] == 401)
+check("another device's MAC: refused", sealed_post("/api/ingest.php", doc(51, mac="a0b1c2aa0002")) == (400, {"ok": False, "error": "wrong_mac"}))
+check("a readable upload with the old token header: refused",
+      send(urllib.request.build_opener(), "/api/ingest.php", json.dumps(doc(51)).encode(), {"X-Device-Token": TOKEN})[0] == 401 and sql(seen) == "50")
 
 # ---------- outcomes ------------------------------------------------------------------------
 check("a failed try is shown and offered again", upload(D, "1.3.0", ota_result="error:download") == "1.3.1" and state(D) == "1.3.1 error:download", state(D))

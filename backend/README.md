@@ -13,9 +13,21 @@ with admin role.
 - **PDO_MYSQL** extension (default on MilesWeb / any cPanel host).
 - **`mod_authz_core`** (for the `Require all denied` in `_config/.htaccess`).
   Standard on every Apache 2.4 install.
-- **Let's Encrypt / Cloudflare TLS** for the public hostname so the
-  ESP32's `WiFiClientSecure::setInsecure()` POST works (we accept any
-  cert but still need *some* cert).
+- **openssl** extension (default on cPanel hosts).
+- **Plain `http://` for the devices.** They upload over HTTP with encrypted content,
+  so `/api/ingest.php` and `/api/firmware.php` must answer without a redirect to
+  https. If you use https for the website, do not use cPanel's "Force HTTPS
+  Redirect"; put this in the site's `.htaccess` instead:
+
+  ```apache
+  RewriteEngine On
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{REQUEST_URI} !^/api/(ingest|firmware)\.php$
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+  ```
+
+  To check: `curl -i http://<your-site>/api/ingest.php` must answer
+  `405 method_not_allowed`, not `301`.
 
 No Composer dependencies. No build step. No PHP frameworks.
 
@@ -34,8 +46,8 @@ backend/
     │   ├── _db.php                  ← PDO + auth + helpers
     │   ├── _ui.php                  ← icons, top bar, app download link
     │   ├── _fw.php                  ← firmware files: check, store, sign, offer
-    │   ├── ingest.php               ← device POST endpoint (X-Device-Token)
-    │   ├── firmware.php             ← device downloads its update (X-Device-Token)
+    │   ├── ingest.php               ← device POST endpoint (encrypted)
+    │   ├── firmware.php             ← device downloads its update (encrypted)
     │   ├── readings.php             ← GET data for dashboard (session auth)
     │   ├── devices.php              ← list user's devices
     │   ├── login.php                ← POST login (form or JSON)
@@ -73,7 +85,7 @@ backend/
    the web folder, and fill in DB creds + token. `_config/secrets.php` also
    works, but firmware updates do not: their files are stored next to
    `secrets.php` and are refused inside the web folder.
-   The `DEVICE_TOKEN` value must match `DEVICE_TOKEN` in the `config.h` of
+   The `DEVICE_TOKEN` value must match `DEVICE_TOKEN` in the `secrets.h` of
    whichever firmware variant you flashed (all sketch folders under
    `firmware/` must carry the same token).
 
@@ -94,7 +106,7 @@ backend/
    and (optionally) delete `bootstrap.php` from the server.
 
 6. **Point a device** — confirm `INGEST_HOST_DEFAULT` (firmware
-   `config.h`) is `https://solar.aromen.biz` or push a different value via
+   `config.h`) is `http://solar.aromen.biz` or push a different value via
    BLE. Power on the ESP32; within ~30 s its heartbeat POST lands and
    the device auto-registers. Then Devices to bind it to a user.
 
@@ -110,10 +122,19 @@ backend/
 
 | Method | URL | Auth | Purpose |
 |---|---|---|---|
-| POST | `/api/ingest.php` | `X-Device-Token` | data ingest |
-| POST | `/api/firmware.php` | `X-Device-Token` | download the update an admin chose for this device |
+| POST | `/api/ingest.php` | encrypted with `DEVICE_TOKEN` | data ingest |
+| POST | `/api/firmware.php` | encrypted with `DEVICE_TOKEN` | download the update an admin chose for this device |
 
-Request shape: per spec §3.5, plus `Hz` per reading. Response:
+**Encryption.** Request and reply are each a JSON envelope
+`{"iv":…,"sign":…,"data":…}`: `data` is the JSON text below, AES-256-CTR encrypted;
+`sign` is an HMAC-SHA256. Both keys come from `DEVICE_TOKEN`, which is never sent.
+The reply's signature covers the request's `iv`, so an old or forged reply is
+refused by the device. The code is `api/_sealed.php` here and `server_link.cpp` in
+the firmware; `tools/sealed.py` does the same for tests. The request also carries
+the board's Wi-Fi MAC, which must fit its `device_id`. An app relay (session +
+`X-CSRF`) is ordinary JSON.
+
+Request text: per spec §3.5, plus `Hz` per reading. Reply text:
 
 ```json
 {
@@ -135,7 +156,7 @@ stored but still acked, and `ingest_log.notes` says how many were skipped.
 Migration 011 removes such rows that were stored before the gate.
 
 **Queued commands** (migration 010, firmware 1.2.0+): a command queued from the
-web Devices page is added to the device's own (`X-Device-Token`) replies as
+web Devices page is added to the device's own (encrypted) replies as
 `"cmd": {"id": 7, "name": "reset_pzem"}` until the device confirms it with
 `"cmd_done": 7` in a later request; `device_commands.done_at` is then set. App
 relay replies never carry it. The firmware runs each id once.
@@ -250,10 +271,9 @@ requests look identical to data requests but have an empty
 
 ## Security TODO list
 
-- [ ] Replace `setInsecure()` with cert pinning on the firmware side. It also
-      protects firmware updates: they are signed with `DEVICE_TOKEN`, which a fake
-      server on a hostile Wi-Fi could read from an upload.
-- [ ] HMAC-sign device payloads to prevent token replay over hostile Wi-Fi
+- [x] Device traffic is encrypted and signed; the API key is never sent
+- [ ] Refuse a repeated upload. Somebody who recorded one can send it again; its
+      readings are already stored, so only "last sync" and the health values change.
 - [ ] Rate-limit `/api/login.php` per source IP
-- [ ] HTTPS everywhere (rely on host-supplied Let's Encrypt cert)
+- [ ] HTTPS for the website and the app: over http, passwords travel readable
 - [ ] Bonding on BLE before opening Wi-Fi credential characteristic

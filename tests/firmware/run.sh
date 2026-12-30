@@ -65,7 +65,7 @@ PY
   # Slow, and the file is the same in every variant (checked below): once.
   if [ "$v" = solar_monitor_ds1307 ] && [ -d "$WORK/libraries/ArduinoJson/src" ]; then
     rm -rf "$WORK/st"; mkdir -p "$WORK/st/freertos"
-    cp "$F/storage.cpp" "$F/storage.h" "$F/config.h" "$HERE/fake_flash.h" "$HERE/storage_test.cpp" "$WORK/st/"
+    cp "$F/storage.cpp" "$F/storage.h" "$F/config.h" "$F/secrets.h" "$HERE/fake_flash.h" "$HERE/storage_test.cpp" "$WORK/st/"
     for h in Arduino.h LittleFS.h Preferences.h log_serial.h freertos/FreeRTOS.h freertos/semphr.h; do
       echo '#include "fake_flash.h"' > "$WORK/st/$h"
     done
@@ -80,7 +80,7 @@ done
 for v in solar_monitor_SSD1306_ds3231 solar_monitor_SSD1306_ds1307; do
   for f in "$ROOT/firmware/solar_monitor_ds1307"/*; do
     b=$(basename "$f")
-    case "$b" in config.h|rtc.cpp|*.ino) continue ;; esac
+    case "$b" in config.h|secrets.h|rtc.cpp|*.ino) continue ;; esac
     cmp -s "$f" "$ROOT/firmware/$v/$b" || { echo "FAIL $v/$b differs from solar_monitor_ds1307"; status=1; }
   done
 done
@@ -92,7 +92,7 @@ REAL="$ROOT/firmware/solar_monitor_ds1307"; TEST="$ROOT/firmware/solar_monitor_w
 for f in "$REAL"/*; do
   b=$(basename "$f")
   case "$b" in
-    pzem.cpp|rtc.cpp|coin_cell.cpp|config.h|identity.cpp|solar_monitor_ds1307.ino) continue ;;
+    pzem.cpp|rtc.cpp|coin_cell.cpp|config.h|secrets.h|identity.cpp|solar_monitor_ds1307.ino) continue ;;
   esac
   cmp -s "$f" "$TEST/$b" || { echo "FAIL copy $b from solar_monitor_ds1307 into solar_monitor_wifi_test"; status=1; }
 done

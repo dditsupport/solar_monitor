@@ -4,8 +4,9 @@
 // encrypted like an upload (_sealed.php). Answers only a device an admin has chosen
 // for exactly this version (Devices page), with the file of its own variant.
 //
-// The devices use plain HTTP, so the reply must prove itself: it is signed with DEVICE_TOKEN together with the device's one-time
-// nonce, and the file, which contains the token, is sent AES-256-CTR encrypted.
+// The devices use plain HTTP, so the reply must prove itself: it is signed with
+// DEVICE_TOKEN together with the device's one-time nonce, and the file, which
+// contains the token, is sent AES-256-CTR encrypted.
 
 declare(strict_types=1);
 require_once __DIR__ . '/_db.php';

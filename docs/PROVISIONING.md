@@ -22,7 +22,7 @@ Verified against:
   It has two app slots of 1664 KB, so an update can be written while the old
   version runs, and 640 KB for unsent readings (about 80 days). The menu entry
   only sets the size limit the IDE shows: keep the sketch under **1,703,936
-  bytes** (1.3.0 uses about 1.55 MB).
+  bytes** (1.4.0 uses about 1.55 MB).
 - CPU Frequency: **240 MHz (WiFi/BT)**
 - Flash Size: **4 MB**
 
@@ -66,7 +66,7 @@ LittleFS, WiFi, HTTPClient, WiFiClientSecure, and Preferences are built in.
    [`PINOUT.md`](PINOUT.md) before wiring: the headless build puts I²C on
    GPIO 22/23, which the OLED builds use for SPI.
 2. Set board to **ESP32 Dev Module** and partition scheme as above.
-3. Verify `INGEST_HOST_DEFAULT` and `DEVICE_TOKEN` in `config.h`. The token must
+3. Verify `INGEST_HOST_DEFAULT` in `config.h` and `DEVICE_TOKEN` in `secrets.h`. The token must
    be the one in the server's `secrets.php`.
 4. Upload. **A device that still has 1.2.x or older must sync first:** this
    upload changes the flash layout and erases unsent readings. Settings (Wi-Fi,
@@ -95,7 +95,7 @@ Serial commands available at any time:
 
 BLE is no longer left open. Every characteristic except the two auth ones is
 closed until the connecting client proves it holds the **pre-shared key**
-(`BLE_PRESHARED_KEY` in `config.h`, mirrored by `BleAuth.PRESHARED_KEY` in the
+(`BLE_PRESHARED_KEY` in `secrets.h`, mirrored by `BleAuth.PRESHARED_KEY` in the
 Android app). Until then, sensitive reads return `{"error":"unauthorized"}` and
 writes are silently dropped.
 
@@ -125,7 +125,7 @@ nonce, run it through any HMAC-SHA256 tool with the shared key, write back the
 hex) — practical only for debugging.
 
 > **Change the key before deploying.** Set the same string in both
-> `firmware/.../config.h` (`BLE_PRESHARED_KEY`) and
+> `firmware/.../secrets.h` (`BLE_PRESHARED_KEY`) and
 > `android/.../ble/BleAuth.kt` (`PRESHARED_KEY`). A mismatch shows up in the app
 > as "Authentication failed — the app's pre-shared key doesn't match this
 > device."
@@ -142,7 +142,7 @@ provisioning via three characteristics:
 | Read scan results | Wi-Fi Scan (read or notify) | `d4346c1c-6e36-4a0f-a164-84cd396a4697` | JSON array `[{"s":"SSID","r":-65,"e":1}, ...]` |
 | Save credential | Wi-Fi Config (write) | `41310027-c18e-4452-a50e-861e77cf2743` | `{"ssid":"...","password":"..."}` |
 | Watch progress | Wi-Fi Status (read or notify) | `28c3fa43-a1b5-4e0e-a51c-a1e979609d28` | JSON `{"status":"...","ssid":"..."}` |
-| Update backend host | Server Config (write) | `9478f8ff-cb2f-4447-8a2f-49791de6bc09` | `{"host":"https://solar.aromen.biz"}` (path stays hardcoded in firmware) |
+| Update backend host | Server Config (write) | `9478f8ff-cb2f-4447-8a2f-49791de6bc09` | `{"host":"http://solar.aromen.biz"}` (path stays hardcoded in firmware) |
 | Read current host | Device Info (read) | `56c4fe7d-1c7d-4042-9547-6170ec5c243c` | `ingest_host` and `ingest_path` fields in the JSON |
 
 Recommended flow with nRF Connect:
@@ -186,7 +186,7 @@ setup above is unchanged and still works.
    name and password.
 2. On the phone, open Wi-Fi settings and join **`SolarMonitor-XXXX`** (XXXX =
    last 4 characters of the device ID). Password: **`Solar123`**
-   (`SETUP_AP_PASSWORD` in `config.h`; put it on the device label).
+   (`SETUP_AP_PASSWORD` in `secrets.h`; put it on the device label).
 3. The setup page opens by itself (iPhone shows it as a sign-in sheet). If it
    does not, open Safari / Chrome and go to **http://192.168.4.1**.
 4. Tap your router in the list (or **Other network…** for a hidden one), type
@@ -241,7 +241,7 @@ download mode instead of the firmware (nothing happens, nothing is lost —
 press RESET again). Readings that were not yet uploaded are lost; everything
 already in the cloud stays. The device keeps its ID, renumbers its readings
 with the server on the next sync, and needs Wi-Fi set up again (§4 or §4a)
-unless `config.h` has a compiled default.
+unless `secrets.h` has a compiled default.
 
 ## 5. Wall-clock time sources
 
@@ -279,7 +279,7 @@ preserves time.
 1. On your laptop:
 
    ```bash
-   python3 tools/fake_ingest.py --port 8080
+   python3 tools/fake_ingest.py --port 8080 --token <DEVICE_TOKEN of secrets.h>
    ```
 
    Note the laptop's IP on the same network the ESP32 will join.
@@ -290,7 +290,7 @@ preserves time.
    http://<laptop-ip>:8080
    ```
 
-   (Plain http while bench-testing — the stub doesn't speak TLS.) Reflash.
+   Reflash. (Or set it with the app, Backend host.)
 
 3. Provision the ESP32 with your laptop's hotspot SSID via BLE (step 4
    above). Within ~2 minutes the device should connect, NTP-sync, and
@@ -332,7 +332,7 @@ Read `289b2d0d-1c04-4f2c-884c-45588ff4a0c1` after authenticating (§3a):
 **First time (a device with 1.2.x or older): USB, once.**
 
 1. Sync the device until its unsynced count is 0 (app, or serial `INFO`).
-2. Upload 1.3.0 or newer over USB (§2). Unsent readings are erased, settings stay.
+2. Upload 1.4.0 or newer over USB (§2). Unsent readings are erased, settings stay.
 
 **After that: over Wi-Fi, from the website (admins only).**
 
@@ -364,11 +364,7 @@ These are documented now and will be addressed in a later session:
   legitimate app session can read the buffered rows and any Wi-Fi password as
   they stream past. Full transport encryption (LE Secure Connections bonding)
   is the remaining hardening step.
-- **`setInsecure()` on HTTPS** — the firmware accepts any server certificate
-  it is presented. The `X-Device-Token` header is the only
-  authentication, and firmware updates are signed with the same token, so a fake
-  server that captures the token could also sign an update. Cert pinning (PROGMEM root CA) is a TODO in
-  `wifi_sync.cpp`.
-- **No HMAC payload signing** — a hostile Wi-Fi network can capture the
-  token and replay POSTs. The server's `(device_id, seq)` upsert key
-  bounds the damage but doesn't prevent it.
+- **A recorded upload can be sent again.** Device traffic is plain HTTP with
+  encrypted, signed content (`server_link.h`), so it cannot be read or changed, and a
+  recorded reply is refused. A recorded upload is not: its readings are already
+  stored, so only "last sync" and the health values change.

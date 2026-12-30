@@ -46,7 +46,7 @@ seed its clock and the RTC, so subsequent rows carry real timestamps.
 
 | Part | State |
 |---|---|
-| Firmware 1.3.0, four sketches | Live readings, buffering, Wi-Fi and BLE sync, setup hotspot, updates over Wi-Fi |
+| Firmware 1.4.0, four sketches | Live readings, buffering, Wi-Fi and BLE sync, setup hotspot, updates over Wi-Fi |
 | Backend and website | Data upload, dashboard, reports, device settings, users, firmware updates. See [`backend/README.md`](backend/README.md) |
 | Android app 0.2.0 | Find and set up devices, live readings, sync over Bluetooth, cloud dashboard. See [`android/solar-monitor-app/README.md`](android/solar-monitor-app/README.md) |
 | Tests | `tests/run_all.sh` and a hardware checklist. See [`docs/TESTING.md`](docs/TESTING.md) |

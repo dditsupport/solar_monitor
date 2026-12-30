@@ -121,7 +121,7 @@ class SolarGatt(
         peripheral.write(WIFI_CONFIG_CHAR, payload.toByteArray(), WriteType.WithResponse)
     }
 
-    /** {"host":"https://solar.aromen.biz"} */
+    /** {"host":"http://solar.aromen.biz"} */
     suspend fun writeServerConfig(payload: String) {
         peripheral.write(SERVER_CONFIG_CHAR, payload.toByteArray(), WriteType.WithResponse)
     }

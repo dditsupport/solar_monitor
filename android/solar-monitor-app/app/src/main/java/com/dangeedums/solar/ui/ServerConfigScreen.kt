@@ -72,7 +72,7 @@ fun ServerConfigScreen(
         OutlinedTextField(
             value = host,
             onValueChange = { host = it },
-            label = { Text("Host (e.g. https://solar.aromen.biz)") },
+            label = { Text("Host (e.g. http://solar.aromen.biz)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
