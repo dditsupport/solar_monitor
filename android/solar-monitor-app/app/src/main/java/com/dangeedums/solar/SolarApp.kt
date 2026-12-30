@@ -52,8 +52,8 @@ class SolarApp : Application() {
         cloudClient       = CloudClient(PersistentCookieStorage(cloudSessionDataStore))
         cloudSessionStore = CloudSessionStore(cloudSessionDataStore)
         cloudCredentials  = CloudCredentialStore(cloudSessionDataStore)
-        cloudSignIn       = CloudSignIn(cloudClient, cloudCredentials, cloudSessionStore)
-        deviceSyncer      = DeviceSyncer(cloudClient, cloudSessionStore)
+        cloudSignIn       = CloudSignIn(cloudClient, cloudCredentials)
+        deviceSyncer      = DeviceSyncer(cloudClient)
         // Long-lived so an in-flight BLE relay pass survives the Activity being
         // recreated (rotation) — it is tied to the process, not the UI.
         bulkSync          = BulkSyncManager(appScope, deviceStore, bleScanner, deviceSyncer, cloudSignIn)

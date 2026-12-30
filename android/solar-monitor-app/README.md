@@ -8,7 +8,9 @@ Kotlin + Jetpack Compose. Built with Gradle Kotlin DSL.
   names. **Sync now** uploads what all of them have buffered.
 - **One device:** Refresh, Sync and Configure Wi-Fi on top. Below, collapsed
   until tapped:
-  - **Device:** ID, firmware, Wi-Fi, unsent rows, log interval, backend.
+  - **Device:** ID, firmware, Wi-Fi, unsent rows, log interval, backend, and
+    **Check for new firmware** (asks the website over HTTPS; admins can start the
+    update).
   - **PZEM** and **RTC:** live values, read every 2 seconds while a section is
     open; coin cell voltage; **Set to phone time**. Needs firmware 1.3.0.
   - **More actions:** backend host, register with cloud, reset the energy meter,

@@ -36,9 +36,14 @@ const check = (n, c, d='') => { console.log((c ? 'PASS ' : 'FAIL ') + n + (d !==
   await p.waitForTimeout(1500);
   const txt = s => p.textContent(s);
 
+  // The test data ends now and has sun from 6:00. In the first minutes of a day
+  // there are not yet two readings to make a row of, and before sunrise no energy.
+  const ist = new Date(Date.now() + 5.5 * 3600e3), minute = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  const noRowToday = minute < 16 ? 1 : 0;
+
   // Today
   const todayPeriod = await txt('#stat-total');
-  check('Today renders, period total > 0', parseFloat(todayPeriod) > 0, todayPeriod);
+  check('Today renders, period total > 0 (0 before sunrise)', minute < 6 * 60 + 31 ? parseFloat(todayPeriod) >= 0 : parseFloat(todayPeriod) > 0, todayPeriod);
 
   // Same section order as the app's Cloud tab: energy, power, readings table.
   const order = await p.$$eval('main > section.card', s => s.map(x => x.querySelector('h2 .t').textContent.trim()));
@@ -59,7 +64,7 @@ const check = (n, c, d='') => { console.log((c ? 'PASS ' : 'FAIL ') + n + (d !==
   const fromParam = reqs.filter(q => q.get('aggregate') === 'daily').pop().get('from');
   check('7 days starts at local midnight 6 days back', /T00:00:00$/.test(fromParam), fromParam);
   const rows7 = await p.$$eval('#readings-body tr', t => t.map(r => r.children[0].textContent));
-  check('7 days -> 7 whole-day rows', rows7.length === 7, rows7);
+  check('7 days -> 7 whole-day rows', rows7.length === 7 - noRowToday, rows7);
   check('Peak on 7 days is the real 2543 W peak, not a daily average', (await txt('#stat-peak')) === '2543', await txt('#stat-peak'));
 
   // 30 days spans the PZEM reset (10 days ago)
@@ -69,7 +74,7 @@ const check = (n, c, d='') => { console.log((c ? 'PASS ' : 'FAIL ') + n + (d !==
   const sum30 = rows30.reduce((a, x) => a + x, 0);
   const maxDay = Math.max(...rows30);
   check('30 days: no giant/negative day across the counter reset', maxDay < 20 && Math.min(...rows30) >= 0, { maxDay });
-  check('30 days: 30 rows, rows sum to Period total', rows30.length === 30 && Math.abs(sum30 - total30) < 0.05, { n: rows30.length, sum30, total30 });
+  check('30 days: 30 rows, rows sum to Period total', rows30.length === 30 - noRowToday && Math.abs(sum30 - total30) < 0.05, { n: rows30.length, sum30, total30 });
   const ends = await p.$$eval('#readings-body tr', t => t.map(r => parseFloat(r.children[3].textContent.replace(/,/g, ''))));
   check('meter readings keep rising through the reset', ends.every((v, i) => i === 0 || v <= ends[i - 1] + 1e-6), ends.slice(0, 3));
   check('Meter reading card = newest end reading', Math.abs(parseFloat((await txt('#stat-meter')).replace(/,/g, '')) - ends[0]) < 0.01,

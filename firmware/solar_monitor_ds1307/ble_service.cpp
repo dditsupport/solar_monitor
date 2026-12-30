@@ -573,6 +573,7 @@ static void send_cmd_result(const char *cmd, bool ok, const char *error = nullpt
 //                                           highest seq the server holds; sent
 //                                           when the server answers a relay
 //                                           with seq_base_required.
+//   {"cmd":"sync_now"}                   - contact the server over Wi-Fi now
 //   {"cmd":"erase_nvs","confirm":true}   - wipe Wi-Fi creds, ingest host
 //                                           override, log interval override,
 //                                           boot/sync history and the
@@ -620,6 +621,13 @@ class DeviceCommandCallbacks : public NimBLECharacteristicCallbacks {
       s_seq_base_pending = true;
       portEXIT_CRITICAL(&s_ack_mux);
       send_cmd_result("seq_base", true);
+      return;
+    }
+
+    if (cmd == "sync_now") {
+      // The app has just started a firmware update on the website.
+      wifi_sync::request_upload();
+      send_cmd_result("sync_now", true);
       return;
     }
 

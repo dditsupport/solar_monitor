@@ -5,13 +5,11 @@ import com.dangeedums.solar.cloud.CloudClient
 import com.dangeedums.solar.cloud.IngestBoot
 import com.dangeedums.solar.cloud.IngestPayload
 import com.dangeedums.solar.cloud.IngestReading
-import com.dangeedums.solar.data.CloudSessionStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withTimeout
 import java.time.OffsetDateTime
@@ -35,7 +33,6 @@ import kotlin.time.Duration.Companion.seconds
  */
 class DeviceSyncer(
     private val cloud: CloudClient,
-    private val session: CloudSessionStore,
 ) {
 
     private val _uploaded = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -113,7 +110,6 @@ class DeviceSyncer(
         // execution-time limits, and then nothing got through at all. Each
         // chunk is acked by the server independently; if one fails, the device
         // is still told about everything accepted before it.
-        val s = session.settings.first()
         var acked = 0L
         var sent = 0
         var failure: String? = null
@@ -136,7 +132,7 @@ class DeviceSyncer(
                 heapSource           = if (sent == 0) "ble" else null,
             )
             val resp = try {
-                cloud.ingest(s.deviceToken, payload)
+                cloud.ingest(payload)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {

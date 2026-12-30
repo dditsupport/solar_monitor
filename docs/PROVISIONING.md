@@ -345,6 +345,14 @@ Read `289b2d0d-1c04-4f2c-884c-45588ff4a0c1` after authenticating (§3a):
 3. Press **Update** on **one** device and wait for *Up to date*, then do the rest.
    The device installs it at its next Wi-Fi sync and restarts.
 
+**From the app:** open the device → **Device** → **Check for new firmware**. The
+phone asks the website over HTTPS. Every owner sees the answer; admins also get
+an **Update** button. It does the same as **Update** on the website, then tells
+the device to sync at once and disconnects, because the device installs only
+while no phone is connected. The device downloads the file itself over its own
+Wi-Fi, so a device without Wi-Fi cannot be updated this way. (Telling the device
+to sync at once needs firmware 1.4.0; an older one waits for its next sync.)
+
 What can happen:
 
 - The download breaks off: nothing changes, the device tries again at a later sync.

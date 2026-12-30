@@ -14,6 +14,7 @@
 //                            next Wi-Fi sync (device_commands; ingest.php sends
 //                            it, the firmware confirms with cmd_done). Once
 //                            per device while one is pending.
+//   action=check_firmware -> is there newer firmware for this device (the app)
 //   action=update_firmware-> admin only: install the uploaded firmware of this
 //                            device's variant on its next Wi-Fi sync
 //   action=cancel_update  -> admin only: take that back
@@ -211,6 +212,17 @@ case 'upload_firmware':
     } catch (PDOException) { /* migration 013 not run yet: nothing is waiting */ }
     json_response(200, ['ok' => true, 'name' => FW_VARIANTS[$fw['variant']]] + $fw);
 
+case 'check_firmware':
+    try {
+        $st = $pdo->prepare('SELECT fw_version, fw_variant, ota_slot, ota_version, ota_result
+                               FROM device_meta WHERE device_id = ?');
+        $st->execute([$device_id]);
+        $fw = fw_status($st->fetch() ?: []);
+    } catch (PDOException) {
+        json_response(500, ['ok' => false, 'error' => 'run_migration_013']);
+    }
+    json_response(200, ['ok' => true, 'fw' => $fw, 'can_update' => $is_admin]);
+
 case 'update_firmware':
 case 'cancel_update':
     try {
@@ -231,7 +243,8 @@ case 'cancel_update':
     } catch (PDOException) {
         json_response(500, ['ok' => false, 'error' => 'run_migration_013']);
     }
-    json_response(200, ['ok' => true, 'fw' => fw_status(['ota_version' => $to, 'ota_result' => null] + $m)]);
+    json_response(200, ['ok' => true, 'can_update' => true,
+                        'fw' => fw_status(['ota_version' => $to, 'ota_result' => null] + $m)]);
 
 case 'delete':
     $pdo->prepare('DELETE FROM energy_devices WHERE device_id = ?')->execute([$device_id]);

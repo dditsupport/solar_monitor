@@ -79,6 +79,8 @@ static volatile uint32_t s_connect_attempts = 0;
 // A server command just ran: send its cmd_done on the very next POST (an empty
 // heartbeat if need be) instead of waiting for CONFIG_HEARTBEAT_SEC.
 static volatile bool s_report_cmd_done = false;
+// request_upload(): the next cycle POSTs even with nothing to send.
+static volatile bool s_upload_requested = false;
 
 // Drop the station link. With the setup hotspot open, leave the radio on:
 // disconnect(true) would switch the STA side off and take the hotspot's
@@ -482,7 +484,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     // Empty buffer. Decide whether to send a config-fetch heartbeat anyway.
     uint64_t now_us = time_source::monotonic_us();
     bool heartbeat_due =
-        s_report_cmd_done ||
+        s_report_cmd_done || s_upload_requested ||
         (s_last_successful_post_us == 0) ||
         ((now_us - s_last_successful_post_us) >=
          (uint64_t)CONFIG_HEARTBEAT_SEC * 1000000ULL);
@@ -669,6 +671,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   out_acked_seq = acked;
   s_last_successful_post_us = time_source::monotonic_us();
   s_report_cmd_done = false;   // this POST carried cmd_done
+  s_upload_requested = false;
   ota::on_upload_ok();
   ota::offer(rdoc["ota"] | "");   // installed after this cycle, by ota::run()
 
@@ -802,6 +805,10 @@ void radio_on() {
 }
 
 void request_immediate_sync() { s_immediate_sync_pending = true; }
+void request_upload() {
+  s_upload_requested = true;
+  s_immediate_sync_pending = true;
+}
 bool consume_immediate_sync_request() {
   if (!s_immediate_sync_pending) return false;
   s_immediate_sync_pending = false;

@@ -222,7 +222,7 @@ to go back to the default.
 | F1d | Cloud tab → **Sign out**, then **Sync now** | Banner: "Sign in on the Cloud tab … No device was touched". No device line shows "Connecting…". |
 | F2 | *(optional, overnight)* Backlog over 500 rows (interval 60 s, ~9 h offline) → Sync | Same as F1. `ingest_log` shows several uploads of ≤ 500 rows each. |
 
-### F2. The app's device screen (app 0.2.0)
+### F2. The app's device screen (app 0.3.0)
 
 | # | Do | Expect |
 |---|---|---|
@@ -234,6 +234,9 @@ to go back to the default.
 | F2.6 | Sync with PZEM open | The live values pause and come back; all rows arrive. |
 | F2.7 | Leave the screen | A second phone finds the device within a few seconds. |
 | F2.8 | More actions → Erase, signed out of the cloud | The button is off, with the reason under it. |
+| F2.9 | Device → **Check for new firmware**, with a newer file on the website | "Update available" text with the version. Admin: an **Update to …** button. Owner: "Ask an admin to install it." |
+| F2.10 | As admin, tap **Update to …** with the device on Wi-Fi | The app disconnects and says about 5 minutes. Serial: `[ota] installing …`, then a restart. After connecting again, Firmware shows the new version. |
+| F2.11 | The same with the phone's internet off | "Can't reach the server." Nothing changes on the device. |
 
 ### G. Reading numbers & meter swaps
 

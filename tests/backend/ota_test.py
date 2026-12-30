@@ -77,6 +77,7 @@ check("before 013: uploads work and nothing is offered", upload(D, "1.3.0") is N
 check("before 013: a download is refused", device(D, "1.3.1")[0] == "error:refused", device(D, "1.3.1"))
 code, page = send(admin.op, "/dashboard/devices.php", None, {})
 check("before 013: the Devices page opens", code == 200 and D.encode() in page, code)
+check("before 013: so does the app's check", admin.manage("check_firmware", device_id=D)[1].get("error") == "run_migration_013")
 check("before 013: Update says which migration is missing",
       admin.manage("update_firmware", device_id=D)[1].get("error") == "run_migration_013")
 mig = open(os.environ["SM_SCHEMA_013"]).read()
@@ -104,6 +105,11 @@ check("stored next to secrets.php", os.listdir(fwdir) and os.path.exists(fwdir +
 check("not offered until an admin presses Update", upload(D, "1.3.0") is None)
 check("a download nobody asked for is refused", device(D, "1.3.1") == ("error:refused", None))
 sql(f"UPDATE energy_devices SET owner_user_id=(SELECT id FROM users WHERE username='alice') WHERE device_id='{D}'")
+code, j = alice.manage("check_firmware", device_id=D)
+check("the app's check, as owner: 1.3.1 is there, an admin must start it",
+      code == 200 and (j["fw"]["state"], j["fw"]["version"], j["can_update"]) == ("available", "1.3.1", False), (code, j))
+check("the app's check, as admin: may start it", admin.manage("check_firmware", device_id=D)[1].get("can_update") is True)
+check("the app's check of somebody else's device: refused", User("bob").manage("check_firmware", device_id=D)[0] == 403)
 check("the owner cannot start an update", alice.manage("update_firmware", device_id=D)[1].get("error") == "admin_only")
 O = "solar-aa0002"
 upload(O, "1.3.0", variant="ssd1306_ds3231")

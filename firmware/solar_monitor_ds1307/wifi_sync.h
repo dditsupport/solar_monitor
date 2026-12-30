@@ -18,6 +18,9 @@ bool is_radio_busy();
 // waiting for the next periodic tick. Called by ble_service::WifiCfgCallbacks
 // after a successful credential write.
 void request_immediate_sync();
+// The same, but contact the server even when every reading is uploaded: it may
+// have something for the device, such as a firmware update.
+void request_upload();
 
 // Returns true (and clears) if an immediate-sync request is pending.
 bool consume_immediate_sync_request();

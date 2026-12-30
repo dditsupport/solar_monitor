@@ -506,10 +506,12 @@ static void connectivity_task(void *) {
       if (periodic_due || triggered) {
         first_cycle = false;
         last_wifi_us = now_us;
-        if (wifi_sync::run_cycle()) ota::run();
+        wifi_sync::run_cycle();
       }
     }
 
+    // An offered update waits here while a phone is connected over Bluetooth.
+    if (!health::boot_loop_tripped()) ota::run();
     ota::tick();   // back to the old version if a new one cannot upload
 
     // ---- Stuck-watchdog soft reboots ---------------------------------------

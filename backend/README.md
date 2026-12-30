@@ -171,7 +171,8 @@ fit a slot (1664 KB) or was built with another `DEVICE_TOKEN`.
 
 1. The device sends `fw_variant`, `ota_slot` (size of its free slot) and
    `ota_result` with its uploads. App relay uploads don't carry or change these.
-2. An admin presses **Update**. The reply to the device's next upload then has
+2. An admin presses **Update** here or in the app (`manage_devices.php`, actions
+   `check_firmware` for any owner and `update_firmware` for admins). The reply to the device's next upload then has
    `"ota": "<version>"`, only when the stored file is for that device's variant.
 3. The device asks `firmware.php` with its variant, version and a random number.
    The reply is encrypted (AES-256-CTR) and signed (HMAC-SHA256 over device,

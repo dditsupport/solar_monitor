@@ -13,6 +13,7 @@ import com.dangeedums.solar.ble.WifiStatus
 import com.dangeedums.solar.ble.peripheralForAddress
 import com.dangeedums.solar.cloud.CloudClient
 import com.dangeedums.solar.cloud.CloudSignIn
+import com.dangeedums.solar.cloud.FirmwareResponse
 import com.dangeedums.solar.data.DeviceStore
 import com.dangeedums.solar.sync.BulkSyncManager
 import com.dangeedums.solar.sync.DeviceSyncer
@@ -79,6 +80,11 @@ data class DeviceDetailUi(
     /** The firmware is too old to send live readings. */
     val liveUnsupported: Boolean = false,
     val settingRtc: Boolean = false,
+    /** What the website last said about newer firmware; null until asked. */
+    val firmware: FirmwareResponse? = null,
+    val firmwareBusy: Boolean = false,
+    /** An update was started from here: what happens next. */
+    val firmwareNote: String? = null,
     /** One-off message for the screen to show as a toast, then clear. */
     val toast: String? = null,
     /** The device was erased but its cloud readings were not: too important,
@@ -209,6 +215,65 @@ class DeviceDetailViewModel(
                 else -> "RTC was not set. Its chip or battery may need checking."
             })
         }
+    }
+
+    /** Asks the website, over the phone's internet, for newer firmware for this device. */
+    fun checkFirmware() = firmwareCall { deviceId ->
+        val r = cloud.checkFirmware(deviceId)
+        _ui.value = _ui.value.copy(firmware = r.takeIf { it.ok }, firmwareNote = null)
+        if (!r.ok) toast(firmwareError(r.error))
+    }
+
+    /**
+     * Starts the update on the website, then has the device fetch it. The device
+     * downloads over its own Wi-Fi, and only while no phone is connected (the
+     * memory is needed), so the app lets go of it.
+     */
+    fun updateFirmware() = firmwareCall { deviceId ->
+        val r = cloud.updateFirmware(deviceId)
+        if (!r.ok) {
+            toast(firmwareError(r.error))
+            return@firmwareCall
+        }
+        val onWifi = _ui.value.wifi?.status.equals("connected", ignoreCase = true)
+        val asked = onWifi && runCatching { gatt.syncNow().ok }.getOrDefault(false)
+        if (asked) runCatching { gatt.disconnect() }
+        _ui.value = _ui.value.copy(
+            firmware = r,
+            connState = if (asked) ConnState.Disconnected else _ui.value.connState,
+            firmwareNote = if (asked)
+                "The device is updating over its Wi-Fi and restarts by itself. Give it about " +
+                "5 minutes, then connect again."
+            else "The device installs it at its next Wi-Fi sync, once this screen is closed.",
+        )
+    }
+
+    private fun firmwareCall(block: suspend (deviceId: String) -> Unit) {
+        val deviceId = _ui.value.info?.deviceId ?: return
+        if (_ui.value.firmwareBusy) return
+        _ui.value = _ui.value.copy(firmwareBusy = true)
+        viewModelScope.launch {
+            try {
+                when (signIn.ensureSignedIn()) {
+                    CloudSignIn.Status.SignedIn    -> block(deviceId)
+                    CloudSignIn.Status.NeedsSignIn -> toast("Sign in on the Cloud tab first.")
+                    CloudSignIn.Status.Unreachable -> toast("Can't reach the server. Check the internet connection.")
+                }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()   // the screen was closed
+                toast("Can't reach the server. Try again.")
+            } finally {
+                _ui.value = _ui.value.copy(firmwareBusy = false)
+            }
+        }
+    }
+
+    private fun firmwareError(error: String?): String = when (error) {
+        "unknown_device"            -> "The cloud doesn't know this device yet. Sync it first."
+        "not_your_device"           -> "This device isn't linked to your account. Use \"Register with cloud\"."
+        "admin_only"                -> "Only an admin can start an update."
+        "no_update_for_this_device" -> "There is no update for this device any more. Check again."
+        else                        -> "The server couldn't check: ${error ?: "unknown error"}"
     }
 
     /** Suspending device-info read so callers can await it (e.g. after a sync). */

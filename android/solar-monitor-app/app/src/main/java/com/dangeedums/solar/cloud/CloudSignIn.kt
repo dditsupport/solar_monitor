@@ -1,9 +1,7 @@
 package com.dangeedums.solar.cloud
 
 import com.dangeedums.solar.data.CloudCredentialStore
-import com.dangeedums.solar.data.CloudSessionStore
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -18,16 +16,12 @@ import kotlinx.coroutines.sync.withLock
 class CloudSignIn(
     private val client: CloudClient,
     private val credentials: CloudCredentialStore,
-    private val session: CloudSessionStore,
 ) {
     enum class Status { SignedIn, NeedsSignIn, Unreachable }
 
     private val mutex = Mutex()
 
     suspend fun ensureSignedIn(): Status = mutex.withLock {
-        // A device token authorises uploads on its own, no session needed.
-        if (session.settings.first().deviceToken.isNotBlank()) return Status.SignedIn
-
         val probe = try {
             client.devices()
         } catch (ce: CancellationException) {

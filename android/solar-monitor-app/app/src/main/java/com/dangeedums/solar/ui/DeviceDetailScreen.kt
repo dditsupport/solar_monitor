@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.rounded.Memory
@@ -61,6 +62,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.dangeedums.solar.ble.DeviceInfoBle
 import com.dangeedums.solar.ble.LiveReadings
 import com.dangeedums.solar.ble.WifiStatus
+import com.dangeedums.solar.cloud.FirmwareResponse
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -170,6 +172,8 @@ fun DeviceDetailScreen(
         onSync = vm::syncNow,
         onConfigureWifi = onConfigureWifi,
         onSetRtc = vm::setRtc,
+        onCheckFirmware = vm::checkFirmware,
+        onUpdateFirmware = vm::updateFirmware,
         onConfigureServer = onConfigureServer,
         onClaim = { showClaim = true },
         onResetPzem = { showResetPzemConfirm = true },
@@ -201,6 +205,8 @@ internal fun DeviceDetailContent(
     onSync: () -> Unit,
     onConfigureWifi: () -> Unit,
     onSetRtc: () -> Unit,
+    onCheckFirmware: () -> Unit,
+    onUpdateFirmware: () -> Unit,
     onConfigureServer: () -> Unit,
     onClaim: () -> Unit,
     onResetPzem: () -> Unit,
@@ -238,7 +244,9 @@ internal fun DeviceDetailContent(
         ActionsCard(info.unsyncedCount, ui.syncing, onRefresh, onSync, onConfigureWifi)
         if (ui.syncing) SyncProgressCard(ui)
 
-        InfoCard(info, ui.wifi, DEVICE in open) { onToggle(DEVICE) }
+        InfoCard(info, ui.wifi, DEVICE in open, firmware = {
+            FirmwareUpdate(ui.firmware, ui.firmwareNote, ui.firmwareBusy, onCheckFirmware, onUpdateFirmware)
+        }) { onToggle(DEVICE) }
 
         // Why there are no live values to show, if there aren't any.
         val noLive = when {
@@ -433,6 +441,7 @@ private fun InfoCard(
     info: DeviceInfoBle,
     wifi: WifiStatus?,
     expanded: Boolean,
+    firmware: @Composable () -> Unit,
     onToggle: () -> Unit,
 ) {
     ExpandableCard(DEVICE, Icons.Rounded.Memory, expanded, onToggle) {
@@ -448,6 +457,34 @@ private fun InfoCard(
         if (info.ingestHost.isNotBlank()) {
             Field("Backend", "${info.ingestHost}${info.ingestPath}")
         }
+        firmware()
+    }
+}
+
+/** Newer firmware: asked for on the website, installed by the device itself. */
+@Composable
+private fun FirmwareUpdate(
+    status: FirmwareResponse?,
+    note: String?,
+    busy: Boolean,
+    onCheck: () -> Unit,
+    onUpdate: () -> Unit,
+) {
+    Spacer(Modifier.height(8.dp))
+    val version = status?.startable
+    val text = note ?: status?.fw?.let {
+        if (it.state == "available" && !status.canUpdate) "${it.text} Ask an admin to install it." else it.text
+    }
+    if (text != null) Text(text, modifier = Modifier.padding(bottom = 8.dp))
+    if (version != null) {
+        Button(onClick = onUpdate, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.SystemUpdate, contentDescription = null)
+            Spacer(Modifier.size(8.dp))
+            Text("Update to $version")
+        }
+    }
+    OutlinedButton(onClick = onCheck, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Text(if (busy) "Checking…" else "Check for new firmware")
     }
 }
 

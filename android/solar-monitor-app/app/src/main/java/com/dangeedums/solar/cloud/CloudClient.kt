@@ -124,6 +124,25 @@ class CloudClient(
         return resp.body()
     }
 
+    /** Asks the website whether there is newer firmware for this device. */
+    suspend fun checkFirmware(deviceId: String): FirmwareResponse = firmware("check_firmware", deviceId)
+
+    /** Offers the newer firmware to the device at its next Wi-Fi sync. Admins only. */
+    suspend fun updateFirmware(deviceId: String): FirmwareResponse = firmware("update_firmware", deviceId)
+
+    private suspend fun firmware(action: String, deviceId: String): FirmwareResponse {
+        ensureCsrf()
+        return http.submitForm(
+            url = "$baseUrl/api/manage_devices.php",
+            formParameters = Parameters.build {
+                append("action", action)
+                append("device_id", deviceId)
+            },
+        ) {
+            header("X-CSRF", csrf)
+        }.body()
+    }
+
     suspend fun logout(): Boolean {
         val resp: HttpResponse = http.post("$baseUrl/api/logout.php") {
             header("Accept", "application/json")
@@ -181,22 +200,13 @@ class CloudClient(
      * Used by the BLE-relay path: forwards rows received over BLE to the
      * same endpoint the firmware would have used directly over Wi-Fi.
      *
-     * Two auth modes are supported by /api/ingest.php:
-     *   1. X-Device-Token header — the firmware path. Only set if [token]
-     *      is non-blank (which it usually isn't on the phone).
-     *   2. Session cookie + X-CSRF header — what the Android app uses
-     *      after signing into the Cloud tab. We always send the CSRF so
-     *      the server can fall back to session auth if the device token
-     *      is empty or wrong.
+     * Uses the session cookie + X-CSRF of the Cloud tab's sign-in.
      */
-    suspend fun ingest(token: String, payload: IngestPayload): IngestResponse {
-        // Use session auth when the caller didn't pass a device token (the
-        // Android relay path). Make sure CSRF is loaded — it might not be on
-        // a cold start with persisted cookies.
-        if (token.isBlank()) ensureCsrf()
+    suspend fun ingest(payload: IngestPayload): IngestResponse {
+        // CSRF might not be loaded on a cold start with persisted cookies.
+        ensureCsrf()
         val resp: HttpResponse = http.post("$baseUrl/api/ingest.php") {
             contentType(ContentType.Application.Json)
-            if (token.isNotBlank()) header("X-Device-Token", token)
             if (csrf.isNotBlank())  header("X-CSRF", csrf)
             setBody(payload)
         }
