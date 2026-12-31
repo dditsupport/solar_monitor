@@ -134,6 +134,8 @@ sha = hashlib.sha256(good).hexdigest()
 root = tempfile.mkdtemp()
 got = device(D, "1.3.1", root=root)
 check("the device installs exactly the uploaded file and restarts", got == ("restart", sha), got)
+got = device(D, "1.3.1", OTA_GAPS=1)
+check("small packets with gaps in between, as over the internet: installed whole", got == ("restart", sha), got)
 got = device(D, "", root=root)     # the program is 1.3.0, so 1.3.1 did not come up
 check("if the old version runs again, it reports that the new one did not work", got[0] == "rolled_back:1.3.1", got)
 for name, env, want in [

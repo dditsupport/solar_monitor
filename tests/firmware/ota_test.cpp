@@ -8,6 +8,7 @@
 //   ota_test --seal          stdin's lines encrypted, each in a buffer that just fits
 // Environment: OTA_HOST (http://127.0.0.1:port), OTA_DEVICE, OTA_ROOT (folder),
 //   OTA_FLIP / OTA_CUT = byte of the body to damage / to stop at,
+//   OTA_GAPS = small packets with nothing to read in between,
 //   OTA_HEADER = "Name:value" to replace in the reply, OTA_HEAP = free heap,
 //   LINK_SAVE / LINK_USE = file to keep the raw reply in / to take it from.
 // Prints "installed" (the device would restart now) or its ota::result().
@@ -80,21 +81,26 @@ class NetworkClient {
     size_t e; while ((e = buf_.find("\r\n\r\n")) == std::string::npos) if (!fill()) return "";
     std::string h = buf_.substr(0, e + 2); buf_.erase(0, e + 4); return h;
   }
+  // With OTA_GAPS the data comes in packets of up to 1460 bytes with nothing
+  // there in between, as over the internet: the device reads faster than it arrives.
   int available() {
+    if (gap_ > 0) { gap_--; return 0; }
     if (buf_.empty()) fill();
     long cut = env("OTA_CUT", -1);
     if (cut >= 0) return (int)std::min<long>(buf_.size(), std::max<long>(0, cut - at_));
     return (int)buf_.size();
   }
-  bool connected() { return env("OTA_CUT", -1) >= 0 && getenv("OTA_STALL") ? true : !buf_.empty(); }
+  bool connected() { return gap_ > 0 ? true : env("OTA_CUT", -1) >= 0 && getenv("OTA_STALL") ? true : !buf_.empty(); }
   int read(uint8_t *out, size_t n) {
-    n = std::min(n, (size_t)available()); memcpy(out, buf_.data(), n); buf_.erase(0, n);
+    n = std::min(n, (size_t)available());
+    if (getenv("OTA_GAPS")) { n = std::min<size_t>(n, 1 + rand() % 1460); gap_ = 2 + rand() % 5; }
+    memcpy(out, buf_.data(), n); buf_.erase(0, n);
     long flip = env("OTA_FLIP", -1);
     if (flip >= at_ && flip < at_ + (long)n) out[flip - at_] ^= 1;
     at_ += n; return (int)n;
   }
  private:
-  int fd_ = -1; std::string buf_; long at_ = 0;
+  int fd_ = -1, gap_ = 0; std::string buf_; long at_ = 0;
 };
 struct { bool isConnected() { return true; } } WiFi;
 
