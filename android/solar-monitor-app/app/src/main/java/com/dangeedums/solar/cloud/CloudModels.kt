@@ -44,6 +44,30 @@ data class ResetDeviceDataResponse(
     val error: String? = null,
 )
 
+/* ---------- manage_devices.php: firmware ---------- */
+
+@Serializable
+data class FirmwareStatus(
+    /** "available" | "waiting" | "current" | "usb" | "failed" | "none", see fw_status() in api/_fw.php. */
+    val state: String,
+    /** Ready to show. */
+    val text: String,
+    val version: String? = null,
+)
+
+@Serializable
+data class FirmwareResponse(
+    val ok: Boolean,
+    val fw: FirmwareStatus? = null,
+    /** Only admins may start an update. */
+    @SerialName("can_update") val canUpdate: Boolean = false,
+    val error: String? = null,
+) {
+    /** The version this user can start now, or null. */
+    val startable: String?
+        get() = fw?.version?.takeIf { canUpdate && (fw.state == "available" || fw.state == "failed") }
+}
+
 /* ---------- device_names.php ---------- */
 
 @Serializable

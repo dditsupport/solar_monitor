@@ -1,6 +1,5 @@
 import com.dangeedums.solar.ble.*
 import com.dangeedums.solar.cloud.*
-import com.dangeedums.solar.data.CloudSessionStore
 import com.dangeedums.solar.sync.DeviceSyncer
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.toList
@@ -22,7 +21,7 @@ class DeviceSyncerTest {
     @Test fun `big backlog goes up in 500-row chunks and is acked once`() = runBlocking {
         val gatt = SolarGatt(info(1234), emptyList(), csv(1234))
         val cloud = CloudClient()
-        val r = DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(cloud).syncConnected(gatt)
         assertEquals(DeviceSyncer.Result.Synced(1234, 1234), r)
         assertEquals(listOf(500, 500, 234), cloud.posts.map { it.readings.size })
         assertEquals(1234L, gatt.acked)
@@ -34,28 +33,28 @@ class DeviceSyncerTest {
 
     @Test fun `rows carry their timestamp, and a dump with damaged lines is not sent`() = runBlocking {
         val cloud = CloudClient()
-        DeviceSyncer(cloud, CloudSessionStore()).syncConnected(SolarGatt(info(3), emptyList(), csv(3)))
+        DeviceSyncer(cloud).syncConnected(SolarGatt(info(3), emptyList(), csv(3)))
         assertEquals(listOf(1791000900L, 1791001800L, 1791002700L), cloud.posts[0].readings.map { it.t })
         // 9-field rows are not a format any firmware writes now: lines that
         // don't parse mean a damaged dump, so nothing is sent or acked
         val cloud2 = CloudClient()
         val g2 = SolarGatt(info(3), emptyList(), csv(3, v3 = false))
-        val r = DeviceSyncer(cloud2, CloudSessionStore()).syncConnected(g2)
-        assertTrue(r is DeviceSyncer.Result.Failed && "incomplete" in r.message, r.toString())
+        val r = DeviceSyncer(cloud2).syncConnected(g2)
+        assertTrue(r is DeviceSyncer.Result.Failed && "Nothing was deleted" in r.message, r.toString())
         assertTrue(cloud2.posts.isEmpty())
         assertTrue(g2.acks.isEmpty())
         // unknown clock (epoch 0) -> null, not 0
         val cloud3 = CloudClient()
-        DeviceSyncer(cloud3, CloudSessionStore()).syncConnected(SolarGatt(info(1), emptyList(), "1,4,900,231.5,1.2,250,1001,0.99,50,0\n"))
+        DeviceSyncer(cloud3).syncConnected(SolarGatt(info(1), emptyList(), "1,4,900,231.5,1.2,250,1001,0.99,50,0\n"))
         assertNull(cloud3.posts[0].readings[0].t)
     }
 
     @Test fun `uploads are announced for the Cloud tab, nothing accepted is not`() = runBlocking {
         val announced = mutableListOf<String>()
         val syncers = listOf(
-            DeviceSyncer(CloudClient(), CloudSessionStore()),                 // full sync
-            DeviceSyncer(CloudClient(acceptChunks = 1), CloudSessionStore()), // part of it
-            DeviceSyncer(CloudClient(acceptChunks = 0), CloudSessionStore()), // none
+            DeviceSyncer(CloudClient()),                 // full sync
+            DeviceSyncer(CloudClient(acceptChunks = 1)), // part of it
+            DeviceSyncer(CloudClient(acceptChunks = 0)), // none
         )
         val jobs = syncers.map { s -> launch(start = CoroutineStart.UNDISPATCHED) { s.uploaded.toList(announced) } }
         syncers.forEach { it.syncConnected(SolarGatt(info(600), emptyList(), csv(600))) }
@@ -65,21 +64,21 @@ class DeviceSyncerTest {
 
     @Test fun `failure midway acks only what the server accepted`() = runBlocking {
         val gatt = SolarGatt(info(1234), emptyList(), csv(1234))
-        val r = DeviceSyncer(CloudClient(acceptChunks = 2), CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(CloudClient(acceptChunks = 2)).syncConnected(gatt)
         assertTrue(r is DeviceSyncer.Result.Failed && "1000 of 1234" in r.message, r.toString())
         assertEquals(1000L, gatt.acked)
     }
 
     @Test fun `network exception midway also keeps the accepted part`() = runBlocking {
         val gatt = SolarGatt(info(1234), emptyList(), csv(1234))
-        val r = DeviceSyncer(CloudClient(acceptChunks = 1, throwOnFail = true), CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(CloudClient(acceptChunks = 1, throwOnFail = true)).syncConnected(gatt)
         assertTrue(r is DeviceSyncer.Result.Failed && "500 of 1234" in r.message, r.toString())
         assertEquals(500L, gatt.acked)
     }
 
     @Test fun `nothing accepted means no ack at all`() = runBlocking {
         val gatt = SolarGatt(info(10), emptyList(), csv(10))
-        val r = DeviceSyncer(CloudClient(acceptChunks = 0), CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(CloudClient(acceptChunks = 0)).syncConnected(gatt)
         assertTrue(r is DeviceSyncer.Result.Failed, r.toString())
         assertNull(gatt.acked)
     }
@@ -88,7 +87,7 @@ class DeviceSyncerTest {
         // server already holds seqs up to 5000 from the board's first life
         val cloud = CloudClient(serverMaxSeq = 5000)
         val gatt = SolarGatt(info(3).copy(seqFresh = true), emptyList(), csv(3))
-        val r = DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(cloud).syncConnected(gatt)
         assertEquals(listOf(5000L), gatt.seqBases)
         assertEquals(DeviceSyncer.Result.Synced(3, 5003), r)
         assertEquals(listOf(5001L, 5002L, 5003L), cloud.posts.single().readings.map { it.seq })
@@ -98,7 +97,7 @@ class DeviceSyncerTest {
     @Test fun `clash mid-way acks the accepted chunks first, then renumbers the rest`() = runBlocking {
         val cloud = CloudClient(clashFromChunk = 1)   // chunk 1 accepted, chunk 2 clashes
         val gatt = SolarGatt(info(1234), emptyList(), csv(1234))
-        val r = DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(cloud).syncConnected(gatt)
         assertEquals(500L, gatt.acks.first())         // chunk 1 acked in the OLD numbering
         assertEquals(listOf(500L), gatt.seqBases)     // then shifted above the server max
         assertTrue(r is DeviceSyncer.Result.Synced, r.toString())
@@ -112,7 +111,7 @@ class DeviceSyncerTest {
         val gatt = object : SolarGatt(info(2).copy(seqFresh = true), emptyList(), csv(2)) {
             override suspend fun setSeqBase(base: Long) = CommandResult("seq_base", true)   // device ignores it
         }
-        val r = DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(cloud).syncConnected(gatt)
         assertTrue(r is DeviceSyncer.Result.Failed, r.toString())
         assertTrue(gatt.acks.isEmpty())
     }
@@ -121,7 +120,7 @@ class DeviceSyncerTest {
         // Compile-time guard: a parameter added after onProgress silently
         // captures this lambda and breaks the app's call site.
         val seen = mutableListOf<DeviceSyncer.Progress>()
-        val r = DeviceSyncer(CloudClient(), CloudSessionStore())
+        val r = DeviceSyncer(CloudClient())
             .syncConnected(SolarGatt(info(3), emptyList(), csv(3))) { p -> seen += p }
         assertTrue(r is DeviceSyncer.Result.Synced, r.toString())
         assertTrue(seen.first() is DeviceSyncer.Progress.Reading && seen.last() is DeviceSyncer.Progress.Acking, seen.toString())
@@ -133,7 +132,7 @@ class DeviceSyncerTest {
     @Test fun `a dump that lost a piece is read again, then synced in full`() = runBlocking {
         val gatt = SolarGatt(info(40), emptyList(), csv(40)).apply { losePieceOnDumps = 1 }
         val cloud = CloudClient()
-        val r = DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(cloud).syncConnected(gatt)
         assertEquals(DeviceSyncer.Result.Synced(40, 40), r)
         assertEquals(2, gatt.dumps)
         assertEquals((1L..40L).toList(), cloud.posts.flatMap { p -> p.readings.map { it.seq } })
@@ -143,20 +142,20 @@ class DeviceSyncerTest {
     @Test fun `a dump that keeps losing pieces is never uploaded or acked`() = runBlocking {
         val gatt = SolarGatt(info(40), emptyList(), csv(40)).apply { losePieceOnDumps = 99 }
         val cloud = CloudClient()
-        val r = DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt)
-        assertTrue(r is DeviceSyncer.Result.Failed && "got" in r.message && "of 40 rows" in r.message, r.toString())
+        val r = DeviceSyncer(cloud).syncConnected(gatt)
+        assertTrue(r is DeviceSyncer.Result.Failed && "Got only" in r.message && "of 40 rows" in r.message, r.toString())
         assertTrue(cloud.posts.isEmpty())
         assertTrue(gatt.acks.isEmpty(), "the device must keep every row")
     }
 
     @Test fun `firmware 1_1_0 dump missing whole rows is caught by expected_row_count`() = runBlocking {
         val lossy = SolarGatt(info(10), emptyList(), csv(10)).apply { legacy = true; legacyLoseRow = true }
-        val r = DeviceSyncer(CloudClient(), CloudSessionStore()).syncConnected(lossy)
-        assertTrue(r is DeviceSyncer.Result.Failed && "got 9 of 10 rows" in r.message, r.toString())
+        val r = DeviceSyncer(CloudClient()).syncConnected(lossy)
+        assertTrue(r is DeviceSyncer.Result.Failed && "only 9 of 10 rows" in r.message, r.toString())
         assertTrue(lossy.acks.isEmpty())
         // and a whole 1.1.0 dump still syncs
         val whole = SolarGatt(info(10), emptyList(), csv(10)).apply { legacy = true }
-        assertEquals(DeviceSyncer.Result.Synced(10, 10), DeviceSyncer(CloudClient(), CloudSessionStore()).syncConnected(whole))
+        assertEquals(DeviceSyncer.Result.Synced(10, 10), DeviceSyncer(CloudClient()).syncConnected(whole))
     }
 
     // "Sync now" (all devices) used to skip a device reporting unsynced_count 0
@@ -164,14 +163,14 @@ class DeviceSyncerTest {
     @Test fun `rows are synced even when the device reports unsynced_count 0`() = runBlocking {
         val gatt = SolarGatt(info(5).copy(unsyncedCount = 0, expectedRowCount = 0), emptyList(), csv(5))
         val cloud = CloudClient()
-        assertEquals(DeviceSyncer.Result.Synced(5, 5), DeviceSyncer(cloud, CloudSessionStore()).syncConnected(gatt))
+        assertEquals(DeviceSyncer.Result.Synced(5, 5), DeviceSyncer(cloud).syncConnected(gatt))
         assertEquals(5, cloud.posts.single().readings.size)
         assertEquals(5L, gatt.acked)
     }
 
     @Test fun `an idle device is read and reported as nothing pending`() = runBlocking {
         val gatt = SolarGatt(info(0), emptyList(), "")
-        val r = DeviceSyncer(CloudClient(), CloudSessionStore()).syncConnected(gatt)
+        val r = DeviceSyncer(CloudClient()).syncConnected(gatt)
         assertEquals(DeviceSyncer.Result.NothingPending, r)
         assertEquals(1, gatt.dumps)
         assertTrue(gatt.acks.isEmpty())

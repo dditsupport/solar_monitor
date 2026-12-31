@@ -21,9 +21,10 @@ The ESP32 is the source of truth. Cloud and app are catch-up mirrors.
 ```
 firmware/                 ESP32 firmware — three Arduino sketch variants
                           (see "Firmware variants" below)
-backend/                  MilesWeb PHP + MySQL (planned, not yet built)
-android/                  Companion app (planned, not yet built)
-docs/                     Wiring, provisioning, future hardware notes
+backend/                  Website and API for MilesWeb (PHP + MySQL)
+android/                  Companion app (Kotlin, Jetpack Compose)
+docs/                     Wiring, provisioning, testing
+tests/                    Automated tests for all three
 tools/                    Bench-test helpers (fake_ingest.py)
 ```
 
@@ -32,7 +33,7 @@ tools/                    Bench-test helpers (fake_ingest.py)
 The firmware aims for **seconds, not minutes**, when Wi-Fi is reachable.
 Once a 15-minute row is appended to flash, the sampling task immediately
 asks the connectivity task to run a Wi-Fi cycle; the next 1-second tick
-picks it up, connects, NTP-syncs, POSTs, and (on ACK) truncates the row
+picks it up, connects, NTP-syncs, POSTs, and (on ACK) deletes the row
 from flash. The 2-minute periodic scan still runs as a fallback for when
 the AP is out of range.
 
@@ -41,22 +42,14 @@ still POSTs (`sync_wall_time` is empty); MilesWeb is expected to return a
 `server_time` ISO 8601 string in the response. The firmware uses that to
 seed its clock and the RTC, so subsequent rows carry real timestamps.
 
-## Status
+## What is in the box
 
-This branch delivers **firmware Stages 1–7** per the project spec:
-
-| Stage | Scope | Status |
-|---|---|---|
-| 1 | OLED bring-up | ✅ |
-| 2 | PZEM bring-up | ✅ |
-| 3 | PZEM + OLED integration | ✅ |
-| 4 | LittleFS + NVS + boot history | ✅ |
-| 5 | Backend (MilesWeb) | ⏳ next session |
-| 6 | Wi-Fi sync end-to-end | ✅ (testable against `tools/fake_ingest.py`) |
-| 7 | BLE GATT service | ✅ (testable with nRF Connect) |
-| 8 | Android companion app | ⏳ next session |
-| 9 | Backend dashboard | ⏳ next session |
-| 10 | AC install | hardware, out of code scope |
+| Part | State |
+|---|---|
+| Firmware 1.4.0, four sketches | Live readings, buffering, Wi-Fi and BLE sync, setup hotspot, updates over Wi-Fi |
+| Backend and website | Data upload, dashboard, reports, device settings, users, firmware updates. See [`backend/README.md`](backend/README.md) |
+| Android app 0.3.0 | Find and set up devices, live readings, sync over Bluetooth, cloud dashboard. See [`android/solar-monitor-app/README.md`](android/solar-monitor-app/README.md) |
+| Tests | `tests/run_all.sh` and a hardware checklist. See [`docs/TESTING.md`](docs/TESTING.md) |
 
 ## Building the firmware
 
@@ -68,9 +61,14 @@ Quick path:
    vendored once at [`firmware/libraries.zip`](firmware/libraries.zip),
    shared by every sketch variant.
 2. Board: **ESP32 Dev Module**, partition scheme:
-   **No OTA (2MB APP/2MB SPIFFS)** — the build is ~1.5 MB and overflows the
-   1.2 MB slot of the default scheme.
-3. Open the `.ino` for the variant matching your hardware and Upload.
+   **No OTA (2MB APP/2MB SPIFFS)**. That menu only sets the size shown after
+   compiling; `partitions.csv` in each sketch folder sets the real layout: two
+   app slots of 1664 KB and 640 KB for unsent readings.
+3. Open the `.ino` for the variant matching your hardware and Upload. The exact
+   board package, library versions and settings are at the top of each `.ino`.
+
+After that first USB upload, new versions can be installed from the website:
+[`docs/PROVISIONING.md`](docs/PROVISIONING.md) §8.
 
 ### Firmware variants
 
@@ -90,7 +88,7 @@ so it never mixes into a real installation's data — use it to test Wi-Fi, the
 app, the setup hotspot and the server on a bare board, then delete the test
 device from the Devices page. It is a copy of `solar_monitor_ds1307` except
 `pzem.cpp`, `rtc.cpp`, `coin_cell.cpp`, `identity.cpp` (the `test-` prefix),
-`FW_VERSION` and the `.ino` name; after changing the real firmware, copy the
+`FW_VERSION`, `FW_VARIANT` and the `.ino` name; after changing the real firmware, copy the
 changed files across (`tests/firmware/run.sh` fails on any it misses).
 
 They share every module except the RTC driver and the display; the two OLED
@@ -106,16 +104,16 @@ python3 tools/fake_ingest.py --port 8080
 ```
 
 Point `INGEST_HOST_DEFAULT` in your variant's `firmware/<sketch>/config.h` at
-`http://<laptop-ip>:8080/ingest`, reflash, and the device will exercise its
+`http://<laptop-ip>:8080`, reflash, and the device will exercise its
 full sync path against the stub.
 
 ## Architecture quick reference
 
 - **Two FreeRTOS tasks** pinned to separate cores:
   - Core 0 — sampling: 1 Hz PZEM read + OLED render. Every 15 min appends
-    one row to `/log.csv` and advances `last_seq`.
+    one row to the log and advances `last_seq`.
   - Core 1 — connectivity: BLE GATT always advertising. Every 2 min
-    attempts the Wi-Fi cycle (scan → connect → NTP → POST → ACK truncate).
+    attempts the Wi-Fi cycle (scan → connect → NTP → POST → delete what was ACKed).
 - **Single mutex** protects the small shared-state POD; readers snapshot
   a value copy and release before doing any I/O.
 - **Monotonic-µs clock** for energy integration (`esp_timer_get_time()`);
@@ -129,14 +127,18 @@ full sync path against the stub.
   boot id / seq HWM / boot history) and a high-water-mark scheme that
   persists every 10 seqs to limit flash wear at the cost of small
   monotonic gaps across crashes.
-- **`/log.csv`** is append-only with crash recovery on boot (deletes any
-  leftover `/log.tmp`, validates and trims the last line). Sync uses
-  snapshot-and-rewrite: capture max seq from RAM, send rows ≤ that, on
-  ACK rewrite the file keeping only rows > that.
-- **Buffer full**: when LittleFS free space drops below max(150 KB, 10 %),
-  the firmware stops logging and surfaces "BUFFER FULL" on the OLED.
+- **The log** is a row of small files, `/log/<number>.csv`, about 16 KB each. A
+  file is deleted once all its rows are uploaded; a saved "acknowledged up to"
+  number covers the partly sent one, so nothing is ever copied or rewritten.
+  A half-written last line (power cut) is trimmed at boot.
+- **Unsent rows** are kept 60 days, then the oldest file is erased. If the
+  storage runs full (about 80 days at one row per 15 minutes) the oldest file
+  goes too. Logging never stops.
+- **Updates over Wi-Fi** go into the app slot that is not running. A new version
+  must upload once within 15 minutes, or the device returns to the old one. The
+  file is signed and encrypted, and carries its hardware variant and version.
 
 BLE access is gated by an HMAC-SHA256 challenge-response over a pre-shared key
 (never sent over the air) — see [`docs/PROVISIONING.md`](docs/PROVISIONING.md)
 §3a. Remaining security TODOs (no BLE link encryption, no cert pinning, no
-HMAC payload signing on the Wi-Fi POST) are deferred to future hardening.
+HMAC payload signing on the Wi-Fi POST) are listed in `docs/PROVISIONING.md`.

@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
 """Bench-test stub for the Stage 6 Wi-Fi sync verification.
 
-Mimics the MilesWeb ingest.php endpoint. Accepts POST requests on /ingest,
-prints the payload, and returns {"ok": true, "acked_up_to_seq": <max_seq>}
-so the firmware can exercise its truncate-on-ACK path.
+Mimics the website's /api/ingest.php. Decrypts what the device sends, prints it,
+and returns {"ok": true, "acked_up_to_seq": <max_seq>} encrypted, so the firmware
+can exercise its truncate-on-ACK path.
 
-Usage:
-    python3 tools/fake_ingest.py            # listens on 0.0.0.0:8080
-    python3 tools/fake_ingest.py --port 9000
-    python3 tools/fake_ingest.py --token <token>   # require X-Device-Token
+Usage (the token is DEVICE_TOKEN in the sketch's secrets.h):
+    python3 tools/fake_ingest.py --token <token>            # 0.0.0.0:8080
+    python3 tools/fake_ingest.py --token <token> --port 9000
 
-Point the firmware at this server by editing INGEST_URL in
-firmware/solar_monitor/config.h to:
-    http://<laptop-ip>:8080/ingest
-(use http, not https, for the stub).
+Point the device at it with the app (Backend host) or INGEST_HOST_DEFAULT in the
+sketch's config.h: http://<laptop-ip>:8080
+Needs: pip install cryptography
 """
 import argparse
 import json
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import sealed
+
 
 class IngestHandler(BaseHTTPRequestHandler):
-    server_token = None
+    server_token = ""
     log_interval = 0
 
     def _send(self, status, body):
-        payload = json.dumps(body).encode()
+        payload = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -34,22 +34,17 @@ class IngestHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        if self.path.rstrip("/") not in ("/ingest", "/api/solar/ingest.php"):
+        if self.path.rstrip("/") not in ("/api/ingest.php",):
             self._send(404, {"ok": False, "error": "not_found"})
             return
-
-        if self.server_token:
-            sent = self.headers.get("X-Device-Token", "")
-            if sent != self.server_token:
-                self._send(401, {"ok": False, "error": "unauthorized"})
-                return
 
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length > 0 else b""
         try:
-            doc = json.loads(raw.decode("utf-8"))
+            iv, doc = sealed.open_request(self.server_token, raw)
         except Exception as exc:
-            self._send(400, {"ok": False, "error": f"invalid_json: {exc}"})
+            print(f"[ingest] refused: {exc!r}. Is --token the device's DEVICE_TOKEN?")
+            self._send(401, {"ok": False, "error": "unauthorized"})
             return
 
         readings = doc.get("readings", [])
@@ -90,7 +85,7 @@ class IngestHandler(BaseHTTPRequestHandler):
         }
         if self.log_interval > 0:
             body["log_interval_sec"] = self.log_interval
-        self._send(200, body)
+        self._send(200, sealed.seal_reply(self.server_token, body, iv))
 
     def log_message(self, fmt, *args):
         # Suppress default access log noise; our own prints are richer.
@@ -101,8 +96,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--token", default=None,
-                        help="If set, require this value in X-Device-Token.")
+    parser.add_argument("--token", required=True,
+                        help="DEVICE_TOKEN of the sketch's secrets.h.")
     parser.add_argument("--log-interval", type=int, default=0,
                         help="If >0, include log_interval_sec in each response "
                              "so the device adjusts its logging cadence. "
@@ -112,9 +107,7 @@ def main():
     IngestHandler.server_token = args.token
     IngestHandler.log_interval = args.log_interval
     server = HTTPServer((args.host, args.port), IngestHandler)
-    print(f"[ingest] listening on http://{args.host}:{args.port}/ingest")
-    if args.token:
-        print(f"[ingest] requiring X-Device-Token={args.token!r}")
+    print(f"[ingest] listening on http://{args.host}:{args.port}/api/ingest.php")
     if args.log_interval > 0:
         print(f"[ingest] pushing log_interval_sec={args.log_interval} in each response")
     try:

@@ -39,24 +39,13 @@ foreach ($dev_rows as $d) {
 <title>Solar Monitor — dashboard</title>
 <meta name="theme-color" content="#f6fbf2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#101510" media="(prefers-color-scheme: dark)">
-<link rel="stylesheet" href="/dashboard/assets/style.css?v=18">
+<link rel="stylesheet" href="/dashboard/assets/style.css?v=19">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
 <script src="/dashboard/assets/theme.js?v=1"></script>
 </head><body>
 
-<header class="topbar">
-  <div class="brand"><span class="logo"><?= ui_icon('sun') ?></span>Solar dashboard</div>
-  <div class="user">
-    <span class="who">Signed in as <b><?= h($user['username']) ?></b></span>
-    <a href="/dashboard/report.php<?= $selected ? '?device_id=' . urlencode($selected) : '' ?>"><?= ui_icon('chart') ?>Reports</a>
-    <a href="/dashboard/devices.php"><?= ui_icon('device') ?>Devices</a>
-    <?php if (!empty($user['is_admin'])): ?>
-      <a href="/admin/"><?= ui_icon('shield') ?>Admin</a>
-    <?php endif; ?>
-    <a href="/api/logout.php"><?= ui_icon('logout') ?>Sign out</a>
-  </div>
-</header>
+<?= ui_topbar('dashboard', $user, (string)$selected) ?>
 
 <?php if (!$dev_rows): ?>
 <main class="container">
@@ -610,4 +599,5 @@ SolarTheme.onSchemeChange(() => { if (currentRange) loadRange(currentRange); });
 </script>
 <?php endif; ?>
 
+<?= ui_app_footer() ?>
 </body></html>

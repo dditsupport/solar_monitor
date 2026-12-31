@@ -27,7 +27,7 @@ class CloudClient(val acceptChunks: Int = Int.MAX_VALUE, val throwOnFail: Boolea
         return LoginResponse(ok = true, username = username, csrf = "tok")
     }
     suspend fun refreshCsrf(): String? { csrf = "tok"; return csrf }
-    suspend fun ingest(token: String, payload: IngestPayload): IngestResponse {
+    suspend fun ingest(payload: IngestPayload): IngestResponse {
         calls++
         if (payload.seqFresh || calls - 1 == clashFromChunk)
             return IngestResponse(ok = false, error = "seq_base_required", seqBase = serverMaxSeq)

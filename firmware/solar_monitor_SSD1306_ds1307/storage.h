@@ -27,8 +27,7 @@ struct RowFields {
   uint32_t epoch;
 };
 
-// Mount LittleFS, run crash recovery (delete /log.tmp, validate last line),
-// open NVS namespaces, compute fresh boot_id and persist it.
+// Mount LittleFS, open NVS namespaces, finish an interrupted renumbering, compute fresh boot_id and persist it.
 // Returns true on success.
 bool begin();
 
@@ -47,8 +46,9 @@ bool seq_fresh();
 // "seq_base_required" to a fresh counter, or to a seq it already has for a
 // different reading). Adds `base` to the seq of every buffered row and to the
 // counter, so nothing collides with what the server already stores, and clears
-// seq_fresh. Rewrites /log.csv — call from the connectivity task, never a BLE
-// callback. Returns false if the log was busy; nothing changed then.
+// seq_fresh. Rewrites the log files — call from the connectivity task, never a
+// BLE callback. Returns false if it could not finish (log busy, storage error);
+// call it again. A power cut half way is finished at the next boot.
 bool apply_seq_base(uint64_t base);
 
 // Append the current boot's record once duration is known (e.g. on graceful shutdown).
@@ -108,13 +108,13 @@ uint8_t  nightly_reboot_start_hour();
 uint8_t  nightly_reboot_end_hour();
 bool     set_nightly_reboot(bool enabled, uint8_t start_hour, uint8_t end_hour);
 
-// Backend host (scheme + host + optional port, e.g. "https://solar.aromen.biz").
+// Backend host (scheme + host + optional port, e.g. "http://solar.aromen.biz").
 // Empty string means "use INGEST_HOST_DEFAULT compiled into config.h".
 // Updated at runtime via BLE (Server Config characteristic).
 String ingest_host();
 bool set_ingest_host(const String &host);
 
-// Logging cadence in seconds — the gap between writes to /log.csv. The
+// Logging cadence in seconds — the gap between rows in the log. The
 // runtime value lives in NVS so it survives reboots. The server can push
 // a new value via the {"log_interval_sec": N} field in each ingest.php
 // response. Out-of-range values (< LOG_INTERVAL_SEC_MIN or
@@ -123,7 +123,7 @@ uint32_t log_interval_sec();
 bool set_log_interval_sec(uint32_t sec);
 
 // "Today" anchor — the PZEM cumulative-Wh value captured at the start of
-// today. today_kwh on the OLED is computed as (current_pzem_wh - anchor) /
+// today. today_kwh is computed as (current_pzem_wh - anchor) /
 // 1000 so it survives ESP32 reboots without re-integration on the MCU.
 //
 // today_anchor_wh() returns < 0 when no anchor has ever been written.
@@ -138,18 +138,19 @@ uint32_t today_anchor_day();
 bool today_anchor_clean();
 void set_today_anchor(float wh, uint32_t day, bool clean);
 
-// LittleFS log file -----------------------------------------------------------
+// LittleFS log files ----------------------------------------------------------
 // Append a row, giving it the next seq (written back into row.seq). The seq is
 // assigned under the same lock as the write, so it cannot race
-// apply_seq_base() or another writer. Returns false if the buffer is full or
+// apply_seq_base() or another writer. When the storage is full, or readings are
+// older than LOG_KEEP_DAYS, the oldest are erased first. Returns false only if
 // the write failed; no seq is used up then.
 bool append_next_row(RowFields &row);
 
-// One row as a /log.csv line (no newline): "seq,boot_id,sec,V,I,P,Wh,PF,Hz,epoch".
+// One row as a log line (no newline): "seq,boot_id,sec,V,I,P,Wh,PF,Hz,epoch".
 // Returns the length, or -1 if it did not fit.
 int format_row(const RowFields &row, char *buf, size_t len);
 
-// Number of rows currently in /log.csv.
+// Number of unsent rows in the log.
 uint32_t row_count();
 
 // Iterate rows with seq <= max_seq, calling cb for each.
@@ -160,8 +161,10 @@ uint32_t stream_rows_up_to(uint64_t max_seq, std::function<bool(const RowFields 
 // scanning the file. Returns the snapshot.
 uint64_t snapshot_max_seq();
 
-// Rewrite /log.csv keeping only rows with seq > acked_seq.
-// Blocks log appends only during the brief rename. Returns true on success.
+// Clear the rows with seq <= acked_seq: files that are fully acknowledged are
+// deleted, and a part-acknowledged one is skipped up to there by all readers.
+// Needs no free space. Returns false if the log was busy or the position could
+// not be saved: do not send the next batch then, try again later.
 bool truncate_up_to(uint64_t acked_seq);
 
 // Free space in bytes on the LittleFS partition.

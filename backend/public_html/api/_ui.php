@@ -19,6 +19,7 @@ const UI_ICONS = [
     'shield'   => '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
     'users'    => '<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 12 0v1"/><path d="M16 4.13a4 4 0 0 1 0 7.75M22 21v-1a6 6 0 0 0-4-5.65"/>',
     'device'   => '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>',
+    'download' => '<path d="M12 3v12M7 11l5 5 5-5M4 21h16"/>',
     'logout'   => '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/>',
 ];
 
@@ -28,4 +29,50 @@ function ui_icon(string $name, string $class = 'ic'): string {
     return '<svg class="' . htmlspecialchars($class, ENT_QUOTES) . '" viewBox="0 0 24 24" fill="none" '
          . 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
          . 'aria-hidden="true" focusable="false">' . $body . '</svg>';
+}
+
+/**
+ * The top bar, the same on every signed-in page: name, pages in a fixed order
+ * with the open one marked, then who is signed in and Sign out. Admins get the
+ * admin pages after a divider.
+ *
+ * @param string $here      key of the open page, as in the list below
+ * @param string $device_id kept when moving between Dashboard and Reports
+ */
+function ui_topbar(string $here, array $user, string $device_id = ''): string {
+    $q = $device_id !== '' ? '?device_id=' . urlencode($device_id) : '';
+    $link = fn(string $key, string $href, string $icon, string $label): string =>
+        '<a href="' . htmlspecialchars($href, ENT_QUOTES) . '"'
+        . ($key === $here ? ' class="here" aria-current="page"' : '') . '>'
+        . ui_icon($icon) . $label . '</a>';
+
+    $nav = $link('dashboard', '/dashboard/' . $q, 'home', 'Dashboard')
+         . $link('reports', '/dashboard/report.php' . $q, 'chart', 'Reports')
+         . $link('devices', '/dashboard/devices.php', 'device', 'Devices');
+    if (!empty($user['is_admin'])) {
+        $nav .= '<span class="sep"></span>'
+              . $link('admin', '/admin/', 'shield', 'Admin')
+              . $link('users', '/admin/users.php', 'users', 'Users');
+    }
+    return '<header class="topbar">'
+         . '<a class="brand" href="/dashboard/"><span class="logo">' . ui_icon('sun') . '</span>Solar Monitor</a>'
+         . '<nav aria-label="Pages">' . $nav . '</nav>'
+         . '<div class="user"><b title="Signed in">' . htmlspecialchars((string)$user['username'], ENT_QUOTES) . '</b>'
+         . '<a href="/api/logout.php">' . ui_icon('logout') . 'Sign out</a></div>'
+         . '</header>';
+}
+
+/**
+ * Download link for the Android app at the foot of a page, or '' while no APK
+ * has been uploaded to /app/. The file's time in the address stops phones
+ * reusing an old download.
+ */
+function ui_app_footer(): string {
+    $apk = __DIR__ . '/../app/solar-monitor.apk';
+    if (!is_file($apk)) return '';
+    $time = (int)filemtime($apk);
+    return '<footer class="app-foot"><a class="app-link" href="/app/solar-monitor.apk?v=' . $time . '" download>'
+         . ui_icon('download') . '<span>Download Android app<small>'
+         . number_format(filesize($apk) / 1048576, 1) . ' MB · ' . date('j M Y', $time)
+         . '</small></span></a></footer>';
 }

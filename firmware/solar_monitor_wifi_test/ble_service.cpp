@@ -4,6 +4,7 @@
 #include "pzem.h"
 #include "shared_state.h"
 #include "storage.h"
+#include "server_link.h"
 #include "time_source.h"
 #include "wifi_sync.h"
 #include "rtc.h"
@@ -31,7 +32,9 @@ static inline std::string to_std(const String &s) {
 //     Auth Challenge  READ/NOTIFY JSON {nonce (hex), authenticated (bool)}
 //     Auth Response   WRITE      hex HMAC_SHA256(key=PSK, msg=nonce)
 //     Device Info     READ       JSON {device_id, fw, unsynced_count, boot_id, uptime_sec}
-//     Set Wall Time   WRITE      ISO 8601 string
+//     Live Readings   READ       JSON, see build_live_json()
+//     Set Wall Time   WRITE      ISO 8601 string; prefix "rtc:" to set the RTC
+//                                too, even if it already runs
 //     Boot History    READ       JSON [{boot_id, duration_sec}, ...]
 //     Data Stream     NOTIFY     CSV rows separated by \n, cut at MTU size,
 //                                terminator "END,<rows>\n"
@@ -64,6 +67,7 @@ namespace ble_service {
 
 static NimBLEServer *s_server = nullptr;
 static NimBLECharacteristic *s_char_info = nullptr;
+static NimBLECharacteristic *s_char_live = nullptr;
 static NimBLECharacteristic *s_char_set_time = nullptr;
 static NimBLECharacteristic *s_char_boots = nullptr;
 static NimBLECharacteristic *s_char_stream = nullptr;
@@ -200,8 +204,7 @@ static String build_device_info_json() {
   // Current backend host as actually used by wifi_sync (NVS or compiled
   // default), plus the firmware-hardcoded path so the app can show the
   // full effective URL.
-  String host = storage::ingest_host();
-  doc["ingest_host"] = host.isEmpty() ? String(INGEST_HOST_DEFAULT) : host;
+  doc["ingest_host"] = server_link::url("");
   doc["ingest_path"] = INGEST_PATH;
   doc["log_interval_sec"] = storage::log_interval_sec();
   // Heap, so a BLE sync carries it too. The Wi-Fi path only reports heap on a
@@ -216,6 +219,36 @@ static String build_device_info_json() {
   String out;
   serializeJson(doc, out);
   return out;
+}
+
+// {"pzem":"ok","v":230.1,"i":0.512,"w":117.4,"wh":1234,"pf":0.98,"hz":50.0,
+//  "age":1,"coin_v":3.01,"rtc":"ok","rtc_epoch":1767000000}
+// `age` is how many seconds old the PZEM values are; they are left out until
+// the first good read. `rtc` is rtc::status(). Formatted into a stack buffer:
+// the app reads this every 2 s and free heap is tight.
+static std::string build_live_json() {
+  char b[256];
+  int n = 0;
+  SharedState snap;
+  bool ok = state_snapshot(snap);
+  n += snprintf(b + n, sizeof(b) - n, "{\"pzem\":\"%s\",",
+                !ok ? "unknown" : snap.pzem_status == PZEM_OK    ? "ok"
+                                : snap.pzem_status == PZEM_STALE ? "no_response"
+                                                                 : "sensor_fault");
+  if (ok && snap.latest_ms != 0) {
+    const PzemSample &p = snap.latest;
+    n += snprintf(b + n, sizeof(b) - n,
+                  "\"v\":%.1f,\"i\":%.3f,\"w\":%.1f,\"wh\":%.0f,\"pf\":%.2f,\"hz\":%.1f,"
+                  "\"age\":%u,",
+                  p.voltage, p.current, p.power, p.energy_wh, p.pf, p.frequency,
+                  (unsigned)((millis() - snap.latest_ms) / 1000));
+  }
+  if (ok && snap.coin_cell_v > 0) {
+    n += snprintf(b + n, sizeof(b) - n, "\"coin_v\":%.2f,", snap.coin_cell_v);
+  }
+  snprintf(b + n, sizeof(b) - n, "\"rtc\":\"%s\",\"rtc_epoch\":%lu}",
+           rtc::status(), (unsigned long)rtc::read_epoch());
+  return std::string(b);
 }
 
 static String build_boot_history_json() {
@@ -304,7 +337,9 @@ class SetTimeCallbacks : public NimBLECharacteristicCallbacks {
     if (reject_if_unauth("set_time")) return;
     std::string v = c->getValue();
     if (v.empty()) return;
-    time_t epoch = time_source::parse_iso8601(v.c_str());
+    // "rtc:<time>" is an explicit request to set the RTC as well.
+    const bool force_rtc = v.rfind("rtc:", 0) == 0;
+    time_t epoch = time_source::parse_iso8601(v.c_str() + (force_rtc ? 4 : 0));
     if (epoch == 0) {
       LOG_PRINTF("[ble] set_time bad value: %s\n", v.c_str());
       return;
@@ -314,14 +349,23 @@ class SetTimeCallbacks : public NimBLECharacteristicCallbacks {
         g_state.wall_clock_known = true;
         state_unlock();
       }
-      // Phone time is less authoritative than NTP, but if the DS1307 lost
+      // Phone time is less authoritative than NTP, but if the RTC lost
       // power (or isn't present), seeding it from the phone is still better
-      // than nothing. RTClib's adjust() clears the clock-halt bit.
-      if (!rtc::available() && rtc::write_epoch(epoch)) {
-        LOG_PRINTLN("[ble] DS1307 seeded from phone time");
+      // than nothing. RTClib's adjust() clears its "time is invalid" flag.
+      if ((force_rtc || !rtc::available()) && rtc::write_epoch(epoch)) {
+        LOG_PRINTLN("[ble] RTC set from phone time");
       }
       LOG_PRINTF("[ble] wall clock set to %ld\n", (long)epoch);
     }
+  }
+};
+
+// Built when it is read, so it is as fresh as the sampling task's last read
+// even while the connectivity task is busy with an upload.
+class LiveReadCallbacks : public NimBLECharacteristicCallbacks {
+  void onRead(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    (void)info;
+    c->setValue(s_authenticated ? build_live_json() : std::string(UNAUTH_JSON));
   }
 };
 
@@ -344,16 +388,16 @@ class StreamCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
-// The phone's Sync Ack is applied by the connectivity task, not here. The
-// truncate behind it rewrites all of /log.csv, which after a long offline spell
-// is the biggest file this device ever has — run inside this NimBLE write
-// callback it stalled the BLE host long enough to fail the write (GATT_ERROR),
+// The phone's Sync Ack is applied by the connectivity task, not here. Clearing
+// the log behind it reads and deletes files, which after a long offline spell
+// is a lot of flash work — run inside this NimBLE write callback it stalled
+// the BLE host long enough to fail the write (GATT_ERROR),
 // the same reason the factory reset and PZEM reset are deferred. 64-bit, so it
 // is guarded rather than just volatile.
 static portMUX_TYPE s_ack_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t s_pending_ack = 0;   // 0 = nothing pending
 // A {"cmd":"seq_base"} from the app, applied on the connectivity task for the
-// same reason (it rewrites /log.csv). Guarded by s_ack_mux too.
+// same reason (it rewrites the log files). Guarded by s_ack_mux too.
 static bool s_seq_base_pending = false;
 static uint64_t s_pending_seq_base = 0;
 
@@ -418,7 +462,7 @@ static void apply_pending_seq_base() {
   }
 }
 
-// Server Config: write JSON {"host":"https://solar.aromen.biz"} to update the
+// Server Config: write JSON {"host":"http://solar.aromen.biz"} to update the
 // backend hostname. Path stays hardcoded in INGEST_PATH. Response is
 // surfaced via the next Device Info read (ingest_host field).
 class ServerCfgCallbacks : public NimBLECharacteristicCallbacks {
@@ -437,10 +481,9 @@ class ServerCfgCallbacks : public NimBLECharacteristicCallbacks {
       LOG_PRINTLN("[ble] server_cfg empty host, ignored");
       return;
     }
-    // If user gave bare hostname without scheme, assume https.
-    if (!host.startsWith("http://") && !host.startsWith("https://")) {
-      host = "https://" + host;
-    }
+    // The device speaks http only (server_link.h), whatever scheme was typed.
+    if (host.startsWith("https://")) host = host.substring(8);
+    if (!host.startsWith("http://")) host = "http://" + host;
     if (storage::set_ingest_host(host)) {
       LOG_PRINTF("[ble] ingest host updated: %s\n", host.c_str());
     } else {
@@ -530,6 +573,7 @@ static void send_cmd_result(const char *cmd, bool ok, const char *error = nullpt
 //                                           highest seq the server holds; sent
 //                                           when the server answers a relay
 //                                           with seq_base_required.
+//   {"cmd":"sync_now"}                   - contact the server over Wi-Fi now
 //   {"cmd":"erase_nvs","confirm":true}   - wipe Wi-Fi creds, ingest host
 //                                           override, log interval override,
 //                                           boot/sync history and the
@@ -577,6 +621,13 @@ class DeviceCommandCallbacks : public NimBLECharacteristicCallbacks {
       s_seq_base_pending = true;
       portEXIT_CRITICAL(&s_ack_mux);
       send_cmd_result("seq_base", true);
+      return;
+    }
+
+    if (cmd == "sync_now") {
+      // The app has just started a firmware update on the website.
+      wifi_sync::request_upload();
+      send_cmd_result("sync_now", true);
       return;
     }
 
@@ -719,6 +770,10 @@ void begin() {
   s_char_info = svc->createCharacteristic(
       BLE_UUID_DEVICE_INFO, NIMBLE_PROPERTY::READ);
   s_char_info->setValue(to_std(build_device_info_json()));
+
+  s_char_live = svc->createCharacteristic(
+      BLE_UUID_LIVE_READINGS, NIMBLE_PROPERTY::READ);
+  s_char_live->setCallbacks(new LiveReadCallbacks());
 
   s_char_set_time = svc->createCharacteristic(
       BLE_UUID_SET_WALL_TIME, NIMBLE_PROPERTY::WRITE);

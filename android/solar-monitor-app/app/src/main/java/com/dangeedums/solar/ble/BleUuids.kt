@@ -4,7 +4,7 @@ import java.util.UUID
 
 /**
  * BLE GATT layout for the Solar Monitor firmware. Must stay in sync with
- * firmware/solar_monitor/config.h. Generated UUIDs are kept opaque — they have
+ * config.h in every firmware/ sketch. Generated UUIDs are kept opaque — they have
  * no semantic meaning beyond uniqueness.
  */
 object BleUuids {
@@ -23,6 +23,9 @@ object BleUuids {
     // Challenge-response authentication. See BleAuth and firmware config.h.
     val AUTH_CHALLENGE  : UUID = UUID.fromString("85a1b1bb-7b81-43c8-9775-b5417e39e10d")
     val AUTH_RESPONSE   : UUID = UUID.fromString("257b8e6b-5ae7-44e8-a327-d6712a2f87aa")
+
+    // PZEM values, coin cell and RTC, read while those sections are open.
+    val LIVE_READINGS   : UUID = UUID.fromString("289b2d0d-1c04-4f2c-884c-45588ff4a0c1")
 
     // One-shot maintenance commands (reset PZEM energy counter, factory reset).
     val DEVICE_COMMAND  : UUID = UUID.fromString("8ef37e91-b324-47bf-bfa6-961b435fde4a")

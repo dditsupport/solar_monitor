@@ -5,13 +5,11 @@ import com.dangeedums.solar.cloud.CloudClient
 import com.dangeedums.solar.cloud.IngestBoot
 import com.dangeedums.solar.cloud.IngestPayload
 import com.dangeedums.solar.cloud.IngestReading
-import com.dangeedums.solar.data.CloudSessionStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withTimeout
 import java.time.OffsetDateTime
@@ -22,7 +20,7 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * The BLE-relay upload for a single device: pull every buffered row off the
  * ESP32 over GATT, POST it to the cloud, then ACK the highest accepted seq
- * back so the firmware truncates /log.csv.
+ * back so the firmware deletes them.
  *
  * Shared by the per-device "Sync now" button on the detail screen and by
  * [BulkSyncManager]'s all-devices pass, so both behave identically — including
@@ -35,7 +33,6 @@ import kotlin.time.Duration.Companion.seconds
  */
 class DeviceSyncer(
     private val cloud: CloudClient,
-    private val session: CloudSessionStore,
 ) {
 
     private val _uploaded = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -99,8 +96,7 @@ class DeviceSyncer(
         if (!dump.isComplete(info.expectedRowCount)) {
             val expected = dump.declaredRows ?: info.expectedRowCount
             return Result.Failed(
-                "Bluetooth transfer incomplete (got ${dump.rows.size} of $expected rows). " +
-                "Nothing was deleted from the device; tap Sync again."
+                "Got only ${dump.rows.size} of $expected rows. Nothing was deleted; tap Sync again."
             )
         }
 
@@ -114,7 +110,6 @@ class DeviceSyncer(
         // execution-time limits, and then nothing got through at all. Each
         // chunk is acked by the server independently; if one fails, the device
         // is still told about everything accepted before it.
-        val s = session.settings.first()
         var acked = 0L
         var sent = 0
         var failure: String? = null
@@ -137,7 +132,7 @@ class DeviceSyncer(
                 heapSource           = if (sent == 0) "ble" else null,
             )
             val resp = try {
-                cloud.ingest(s.deviceToken, payload)
+                cloud.ingest(payload)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -170,7 +165,7 @@ class DeviceSyncer(
         onProgress(Progress.Acking(acked))
         gatt.writeSyncAck(acked)
         _uploaded.tryEmit(info.deviceId)
-        // Give the firmware a moment to act on the ACK (truncate /log.csv and
+        // Give the firmware a moment to act on the ACK (delete the rows and
         // recompute unsynced_count). Reading Device Info immediately would race
         // and still report the pre-ACK count.
         delay(ACK_SETTLE)
@@ -269,7 +264,7 @@ class DeviceSyncer(
         val STREAM_TIME_PER_ROW = 25.milliseconds
         const val UPLOAD_CHUNK_ROWS = 500
         // The firmware applies an ACK on its next 1 Hz connectivity tick, then
-        // rewrites /log.csv; wait past both before re-reading unsynced_count.
+        // rewrites its log; wait past both before re-reading unsynced_count.
         val ACK_SETTLE = 2_500.milliseconds
     }
 }

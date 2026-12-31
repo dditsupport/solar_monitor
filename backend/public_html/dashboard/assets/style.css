@@ -103,14 +103,14 @@ a:hover { text-decoration: underline; }
 /* ---------- top bar ---------- */
 
 .topbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem;
-  flex-wrap: wrap;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem 1.5rem;
   max-width: 1100px; margin: 0 auto;
   padding: 1rem 1.25rem 0.25rem;
 }
+.topbar a:hover { text-decoration: none; }
 .topbar .brand {
-  display: flex; align-items: center; gap: 0.65rem;
-  font-size: 1.35rem; font-weight: 700; letter-spacing: -0.01em;
+  display: flex; align-items: center; gap: 0.65rem; white-space: nowrap;
+  color: var(--on-surface); font-size: 1.25rem; font-weight: 700; letter-spacing: -0.01em;
 }
 .topbar .brand .logo {
   display: inline-flex; align-items: center; justify-content: center;
@@ -118,23 +118,43 @@ a:hover { text-decoration: underline; }
   background: var(--primary-container); color: var(--on-primary-container);
 }
 .topbar .brand .logo .ic { width: 22px; height: 22px; }
-.topbar .brand small { font-size: 0.85rem; font-weight: 500; color: var(--on-surface-variant); }
-.topbar .user {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem;
-  color: var(--on-surface-variant); font-size: 0.9rem;
-}
-.topbar .user b { color: var(--on-surface); font-weight: 600; }
-.topbar .user .who { margin-right: 0.35rem; }
-/* Navigation links as tonal pills. */
-.topbar .user a {
+
+/* Pages: plain links, only the open one filled. */
+.topbar nav { display: flex; align-items: center; gap: 0.15rem; }
+.topbar nav a {
   display: inline-flex; align-items: center; gap: 0.4rem;
-  padding: 0.4rem 0.85rem; border-radius: 999px;
-  background: var(--secondary-container); color: var(--on-secondary-container);
-  font-weight: 500; font-size: 0.85rem;
+  min-height: 38px; padding: 0 0.8rem; border-radius: 999px;
+  color: var(--on-surface-variant); font-weight: 500; font-size: 0.88rem; white-space: nowrap;
 }
-.topbar .user a:hover { text-decoration: none; filter: brightness(0.97); }
-.topbar .user a .ic { width: 16px; height: 16px; }
-.topbar .user a.here { background: var(--primary); color: var(--on-primary); }
+.topbar nav a:hover { background: var(--sc-high); }
+.topbar nav a.here { background: var(--primary); color: var(--on-primary); }
+.topbar nav .ic, .topbar .user .ic { width: 16px; height: 16px; }
+.topbar nav .sep { width: 1px; height: 20px; margin: 0 0.45rem; background: var(--outline-variant); }
+
+.topbar .user { display: flex; align-items: center; gap: 0.75rem; margin-left: auto; min-width: 0; font-size: 0.88rem; }
+.topbar .user b { font-weight: 600; min-width: 0; max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .user a {
+  display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap;
+  min-height: 38px; padding: 0 0.9rem; border-radius: 999px;
+  border: 1px solid var(--outline); color: var(--on-surface); font-weight: 500;
+}
+.topbar .user a:hover { background: var(--sc-high); }
+
+/* Not enough room for one line: the pages go on a line of their own. */
+@media (max-width: 960px) {
+  .topbar nav { order: 1; flex: 0 0 100%; }
+}
+
+/* App download at the foot of the page. */
+.app-foot { display: flex; justify-content: center; padding: 0 1rem 2rem; }
+.app-foot .app-link {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  padding: 0.5rem 1.4rem; border-radius: 999px; line-height: 1.3;
+  background: var(--secondary-container); color: var(--on-secondary-container);
+  font-size: 0.9rem; font-weight: 600;
+}
+.app-foot small { display: block; font-weight: 400; opacity: 0.8; }
+body.auth .app-foot { padding: 1.25rem 0 0; }
 
 .container { padding: 1rem 1.25rem 2rem; max-width: 1100px; margin: 0 auto; }
 
@@ -356,7 +376,7 @@ table.grid .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 
 /* ---------- sign-in ---------- */
 
-body.auth { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 1rem; }
+body.auth { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 1rem; }
 .card.login { width: 360px; max-width: 100%; padding: 2rem 1.75rem 1.75rem; }
 .card.login .logo {
   display: flex; align-items: center; justify-content: center;
@@ -421,7 +441,22 @@ table.grid input, table.grid select { max-width: 100%; min-width: 0; }
 .dev .m b { font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dev .actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 button.tonal { background: var(--secondary-container); color: var(--on-secondary-container); }
-.dev-pzem { align-items: center; }
+.dev-pzem, .dev-fw { align-items: center; }
+.dev-fw .fw-text { font-size: 0.9rem; }
+.dev-fw .fw-current { color: var(--primary); font-weight: 600; }
+.dev-fw .fw-failed { color: var(--error); font-weight: 500; }
+.fw-files { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.fw-files li {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem;
+  padding: 0.6rem 0.9rem; border-radius: var(--r-md); background: var(--sc); font-size: 0.9rem;
+}
+.fw-files li span { flex: 1 0 100%; font-size: 0.78rem; font-weight: 500; color: var(--on-surface-variant); }
+.fw-files small { color: var(--on-surface-variant); }
+.fw-card input[type=file] { flex: 1 1 16rem; min-width: 0; font: inherit; font-size: 0.9rem; }
+.fw-card input[type=file]::file-selector-button {
+  margin-right: 0.75rem; padding: 0.55rem 1rem; border: 0; border-radius: 999px; cursor: pointer;
+  background: var(--secondary-container); color: var(--on-secondary-container); font: inherit; font-weight: 600;
+}
 .dev-pzem .pzem-note { flex: 1 1 14rem; }
 .dev-msg { margin: 0.75rem 0 0; font-size: 0.88rem; }
 .dev-msg:empty { display: none; }
@@ -433,10 +468,14 @@ button.tonal { background: var(--secondary-container); color: var(--on-secondary
   .container       { padding: 0.5rem 0.75rem 1.5rem; }
   .card            { padding: 1rem; border-radius: 20px; }
 
-  .topbar          { flex-direction: column; align-items: flex-start; gap: 0.6rem; padding: 0.85rem 0.85rem 0.25rem; }
-  .topbar .brand   { font-size: 1.2rem; }
-  .topbar .user    { font-size: 0.85rem; }
-  .topbar .user .who { flex: 0 0 100%; }
+  .topbar          { gap: 0.6rem; padding: 0.85rem 0.75rem 0.25rem; }
+  .topbar .brand   { font-size: 1.1rem; gap: 0.5rem; }
+  .topbar .brand .logo { width: 34px; height: 34px; }
+  .topbar .user b  { display: none; }
+  .topbar nav      { gap: 0; }
+  .topbar nav a    { padding: 0 0.6rem; font-size: 0.82rem; }
+  .topbar nav .ic  { display: none; }
+  .topbar nav .sep { margin: 0; }
 
   .controls        { flex-direction: column; align-items: stretch; gap: 0.75rem; }
   .controls label  { width: 100%; }
@@ -477,11 +516,21 @@ button.tonal { background: var(--secondary-container); color: var(--on-secondary
   table.grid.readings .lbl-short, .range-buttons .lbl-short { display: inline; }
   .dev .f-name, .dev .f-loc, .dev .f-owner { flex: 1 1 100%; }
   .dev .f-cap, .dev .f-adj { flex: 1 1 40%; }
-  .dev .dev-cfg .f { flex: 1 1 40%; }
+  .dev h3          { margin-top: 1.4rem; }
+  .dev h3 small    { display: block; margin: 0.1rem 0 0; }
+  /* Reboot, From and To share one row. */
+  .dev .dev-cfg .f { flex: 1 1 26%; }
   .dev .dev-cfg input[type=number] { width: 100%; }
+  /* Health: an even grid, the long time stamp on a row of its own. */
+  .dev .dev-meta   { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.7rem 0.6rem; }
+  .dev .dev-meta .m:first-child { grid-column: 1 / -1; }
   .dev .dev-cfg .f-int { flex: 1 1 100%; }
   .dev .dev-cfg .sep { display: none; }
-  .dev .dev-line > button, .dev .actions, .dev .actions button, .dev .release { flex: 1 1 100%; margin-left: 0; }
+  .dev .dev-line > button, .dev .actions, .dev .release { flex: 1 1 100%; margin-left: 0; }
+  .dev .actions button { flex: 1 1 40%; padding-inline: 0.5rem; }
+  .fw-files li span { flex: 1 1 auto; }
+  .fw-card .dev-line > button { flex: 1 1 100%; }
+  .topbar nav a.here { padding: 0 0.75rem; }
   .inline-form     { flex-direction: column; align-items: stretch; }
   .inline-form input, .inline-form button { width: 100%; }
 }

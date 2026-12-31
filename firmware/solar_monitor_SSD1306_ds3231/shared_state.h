@@ -36,6 +36,7 @@ struct PzemSample {
 struct SharedState {
   PzemSample latest{};
   PzemStatus pzem_status = PZEM_OK;
+  uint32_t latest_ms = 0;  // millis() when `latest` was read; 0 = never
 
   // All three kWh fields are PZEM-derived (no ESP32 integration):
   //   total_kwh   = PZEM cumulative reading                        (lifetime)
@@ -62,7 +63,7 @@ struct SharedState {
   bool setup_ap = false;         // Wi-Fi setup hotspot open (setup_ap.cpp)
 };
 
-// Global state and mutex (defined in solar_monitor_SSD1306_ds3231.ino).
+// Global state and mutex (defined in the .ino).
 extern SharedState g_state;
 extern SemaphoreHandle_t g_state_mutex;
 

@@ -1,4 +1,4 @@
-// Solar AC-Side Power Monitor — ESP32 firmware (v1.0.0)
+// Solar AC-Side Power Monitor — ESP32 firmware (version: FW_VERSION in config.h)
 //
 // OLED variant with a DS1307 RTC: same SSD1306 display as the DS3231 build,
 // but the cheaper DS1307 timekeeper. Wiring is identical — I2C on GPIO 4/13 as
@@ -11,6 +11,32 @@
 // state lives in g_state, guarded by g_state_mutex.
 //
 // See docs/PINOUT.md for wiring and docs/PROVISIONING.md for setup steps.
+//
+// ---------------- BUILD SETUP ----------------
+// Built with           : arduino-cli 1.6.1; Arduino IDE 2.3.x works the same
+// Board package        : esp32 by Espressif Systems 3.3.12
+// Libraries            : ArduinoJson 7.4.3 (Benoit Blanchon)
+//  (all in               NimBLE-Arduino 2.5.0 (h2zero), must be 2.x
+//   firmware/            PZEM004Tv30 1.2.1 (Jakub Mandula)
+//   libraries.zip)       RTClib 2.1.4 (Adafruit), needs Adafruit BusIO 1.17.4
+//                        U8g2 2.36.19 (olikraus), OLED variants only
+// Hardware             : ESP32-WROOM DevKit V1, 4 MB flash
+// Tools menu
+//   Board              : ESP32 Dev Module
+//   CPU Frequency      : 240MHz (WiFi/BT)
+//   Flash Size         : 4MB (32Mb)
+//   Partition Scheme   : No OTA (2MB APP/2MB SPIFFS). Only used for the size
+//                        shown after compiling: partitions.csv in this folder
+//                        sets the real layout, 2 app slots of 1664 KB + 640 KB
+//                        for unsent readings
+//   Erase All Flash    : Disabled (Enabled wipes the settings and unsent readings)
+// Size limit           : 1703936 bytes, one app slot (1.4.0 uses about 1.55 MB)
+//
+// Updating a device    : over Wi-Fi from the website, Devices page (see ota.h).
+//   A device that still has 1.2.x or older needs one USB upload first. That
+//   changes the layout and erases unsent readings, so sync it before.
+//   For the website, use Sketch > Export Compiled Binary, file *.ino.bin.
+// ---------------------------------------------
 
 #include "config.h"
 #include "shared_state.h"
@@ -26,6 +52,7 @@
 #include "led.h"
 #include "button.h"
 #include "setup_ap.h"
+#include "ota.h"
 #include "rtc.h"
 
 #include <esp_task_wdt.h>
@@ -72,6 +99,7 @@ void setup() {
     display::splash("STORAGE FAIL", "check flash");
     while (true) delay(1000);
   }
+  ota::begin();
   // Factory erase by button: RESET, then hold BOOT 3 s within 5 s of reset.
   // Needs storage mounted; blocks only until the window has passed.
   button::boot_window(display::splash);
@@ -134,7 +162,7 @@ void setup() {
   if (sizeof(WIFI_SSID) > 1) {
     if (storage::wifi_never_set()) {
       if (storage::add_wifi_cred(WIFI_SSID, WIFI_PASSWORD)) {
-        LOG_PRINTF("[boot] seeded Wi-Fi from config.h: %s\n", WIFI_SSID);
+        LOG_PRINTF("[boot] seeded Wi-Fi from secrets.h: %s\n", WIFI_SSID);
       }
     }
   }
@@ -361,6 +389,7 @@ static void sampling_task(void *) {
     if (state_lock()) {
       if (ok) {
         g_state.latest = sample;
+        g_state.latest_ms = millis();
         g_state.total_kwh = total_kwh;
         g_state.session_kwh = session_kwh;
         g_state.today_kwh = today_kwh;
@@ -412,7 +441,7 @@ static void sampling_task(void *) {
         }
         // Push to MilesWeb as soon as the next ConnectivityTask tick runs.
         // If Wi-Fi is reachable, the row ships within seconds; if not,
-        // it stays in /log.csv and the periodic 2-min cycle retries.
+        // it stays in the log and the periodic 2-min cycle retries.
         wifi_sync::request_immediate_sync();
       }
     }
@@ -480,6 +509,10 @@ static void connectivity_task(void *) {
         wifi_sync::run_cycle();
       }
     }
+
+    // An offered update waits here while a phone is connected over Bluetooth.
+    if (!health::boot_loop_tripped()) ota::run();
+    ota::tick();   // back to the old version if a new one cannot upload
 
     // ---- Stuck-watchdog soft reboots ---------------------------------------
     // Independent of the 30 s task WDT — these catch the subtler case where
@@ -557,10 +590,9 @@ static void connectivity_task(void *) {
       esp_restart();
     }
 
-    // Heap watchdog. The guard in post_batch() stops the device attempting a TLS
-    // handshake into a starved heap, but deferring is not recovery: nothing
-    // compacts a C heap, so once fragmentation has starved the large contiguous
-    // block mbedTLS needs, the device would defer forever while still showing
+    // Heap watchdog. The guard in post_batch() stops the device opening a
+    // connection with a starved heap, but deferring is not recovery: nothing
+    // compacts a C heap, so the device would defer forever while still showing
     // "Wi-Fi connected". A reboot is the only cure, so escalate to one after
     // HEAP_LOW_REBOOT_CYCLES consecutive deferrals. Reaching that count takes
     // several Wi-Fi cycles, which is itself the guard against rebooting early in
@@ -568,7 +600,8 @@ static void connectivity_task(void *) {
 #if HEAP_LOW_REBOOT_CYCLES > 0
     {
       uint32_t low_cycles = wifi_sync::consecutive_low_heap_cycles();
-      if (low_cycles >= HEAP_LOW_REBOOT_CYCLES) {
+      // Not while a new version is on trial: a restart would undo the update.
+      if (low_cycles >= HEAP_LOW_REBOOT_CYCLES && !ota::unconfirmed()) {
         LOG_PRINTF("[health] heap watchdog: %u consecutive low-heap cycles "
                    "(free=%u largest=%u), restarting\n",
                    (unsigned)low_cycles,
@@ -584,7 +617,7 @@ static void connectivity_task(void *) {
     // A planned restart in the small hours, so the device starts each day on a
     // fresh heap and fresh radio stacks. See the block on NIGHTLY_REBOOT_ENABLE
     // in config.h for why this is worth doing and what it costs.
-    if (storage::nightly_reboot_enabled()) {
+    if (storage::nightly_reboot_enabled() && !ota::unconfirmed()) {
       uint32_t up_sec = (uint32_t)(time_source::monotonic_us() / 1000000ULL);
       uint32_t today  = time_source::local_day_number();   // 0 = clock unknown
       if (today != 0 && time_source::wall_clock_known() &&

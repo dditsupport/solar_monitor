@@ -9,6 +9,8 @@ Expects users admin/adminpass, alice/alicepass, bob/bobpass and an empty
 database otherwise.
 """
 import json, os, urllib.request, urllib.parse, http.cookiejar, subprocess, datetime, time, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools"))
+import sealed
 BASE  = os.environ.get("SM_BASE", "http://127.0.0.1:8097")
 SOCK  = os.environ["SM_SOCK"]
 DB    = os.environ.get("SM_DB", "solar_test")
@@ -29,9 +31,12 @@ class Client:
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj),
                                               urllib.request.HTTPRedirectHandler())
     def req(self, path, data=None, form=None, headers=None, method=None, full=False):
+        """headers=TOK: sent as a device does, encrypted, and its reply decrypted."""
         h = dict(headers or {})
-        body = None
-        if data is not None:
+        body = iv = None
+        if headers is TOK:
+            iv, body = sealed.seal_request(TOKEN, data); h = {"Content-Type": "application/json"}
+        elif data is not None:
             body = json.dumps(data).encode(); h["Content-Type"] = "application/json"
         elif form is not None:
             body = urllib.parse.urlencode(form).encode(); h["Content-Type"] = "application/x-www-form-urlencoded"
@@ -39,13 +44,14 @@ class Client:
         try:
             with self.op.open(r) as resp: code, raw = resp.status, resp.read()
         except urllib.error.HTTPError as e: code, raw = e.code, e.read()
+        if iv: return code, sealed.open_reply(TOKEN, raw, iv)
         try: return code, json.loads(raw)
         except Exception: return code, raw.decode(errors="replace")[:None if full else 200]
 
 now = int(time.time())
 iso_now = datetime.datetime.fromtimestamp(now, IST).isoformat()
 dev = Client()
-TOK = {"X-Device-Token": TOKEN}
+TOK = {}   # marker, see Client.req
 
 # ---------- 1. ingest + PZEM counter reset ------------------------------------
 def row(seq, bid, sec, wh, v=230.0, t=None):
@@ -170,7 +176,7 @@ check("owner deletes her device", code == 200 and sql("SELECT COUNT(*) FROM ener
 code, page = alice.req("/dashboard/devices.php", full=True)
 check("devices page opens for a non-admin owner", code == 200 and "dev-a" in str(page) and "select class=\"owner\"" not in str(page), code)
 code, page = adm.req("/admin/devices.php", full=True)
-check("old admin devices page redirects to the shared page", code == 200 and "All devices" in str(page), code)
+check("old admin devices page redirects to the shared page", code == 200 and 'select class="owner"' in str(page), code)
 
 # ---------- 6c. Reset PZEM from the web: queued, sent on the next Wi-Fi sync ---------
 code, j = md(alice, t["csrf"], action="reset_pzem", device_id="dev-a")
@@ -221,8 +227,7 @@ check("owner reset ok, readings + resets cleared", code == 200 and sql("SELECT C
 
 # ---------- 10. seq renumbering + PZEM swap ------------------------------------
 def post(body):
-    r = urllib.request.Request(BASE+"/api/ingest.php", data=json.dumps(body).encode(), headers={"Content-Type":"application/json","X-Device-Token":TOKEN})
-    with urllib.request.urlopen(r) as resp: return json.loads(resp.read())
+    return dev.req("/api/ingest.php", data=body, headers=TOK)[1]
 now = int(time.time()); iso = datetime.datetime.fromtimestamp(now, IST).isoformat()
 def row(seq, bid, sec, wh): return {"seq":seq,"boot_id":bid,"sec":sec,"V":231.0,"I":1.0,"P":200.0,"Wh":wh,"PF":0.99,"Hz":50.0,"t":now-36000+sec}
 def body(dev, bid, up, rows, fresh=False):

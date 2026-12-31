@@ -8,9 +8,10 @@
 #include "led.h"
 #include "setup_ap.h"
 #include "pzem.h"
+#include "ota.h"
+#include "server_link.h"
 
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <esp_task_wdt.h>
@@ -20,13 +21,7 @@
 #include <esp_wifi.h>
 #include "log_serial.h"
 
-// TODO: HMAC payload signing as a future hardening step. For v1, the only auth
-// is the X-Device-Token header. Cert pinning is also TODO; we use setInsecure()
-// to accept any server cert because the device speaks to a single endpoint
-// configured at flash time and the token is the bearer credential.
-//
-// To enable cert pinning later: replace setInsecure() with setCACert(rootCA)
-// and bundle the root cert as a PROGMEM blob in config.h.
+// Uploads go over plain HTTP, encrypted and signed: see server_link.h.
 
 namespace wifi_sync {
 
@@ -84,6 +79,8 @@ static volatile uint32_t s_connect_attempts = 0;
 // A server command just ran: send its cmd_done on the very next POST (an empty
 // heartbeat if need be) instead of waiting for CONFIG_HEARTBEAT_SEC.
 static volatile bool s_report_cmd_done = false;
+// request_upload(): the next cycle POSTs even with nothing to send.
+static volatile bool s_upload_requested = false;
 
 // Drop the station link. With the setup hotspot open, leave the radio on:
 // disconnect(true) would switch the STA side off and take the hotspot's
@@ -303,7 +300,7 @@ static uint64_t s_last_post_us = 0;
 // RTC drift monitoring. Once per RTC_DRIFT_LOG_INTERVAL_SEC we capture the
 // signed difference (RTC epoch - NTP epoch) just before any writeback, and
 // stash it to be reported to the server on the next ingest POST. Positive =
-// the DS3231 is running ahead of true time; negative = behind. Growing
+// the RTC is running ahead of true time; negative = behind. Growing
 // magnitude flags a failing RTC crystal or dying backup battery.
 static uint64_t s_last_drift_us  = 0;
 static bool     s_drift_pending  = false;
@@ -355,7 +352,7 @@ static bool ntp_sync_if_due() {
         g_state.wall_clock_known = true;
         state_unlock();
       }
-      // Mirror NTP-corrected time into the DS3231 so it stays accurate
+      // Mirror NTP-corrected time into the RTC so it stays accurate
       // across power loss. Skip the write if the RTC is already within
       // the small drift threshold to limit flash/I2C traffic.
       time_t rtc_now = rtc::read_epoch();
@@ -402,7 +399,7 @@ static bool ntp_sync_if_due() {
 // N-KB body was assembled through hundreds of reallocations, each asking for a
 // slightly larger contiguous block and abandoning the previous one. That was the
 // single largest source of heap fragmentation in this task, and fragmentation is
-// what eventually starves the TLS handshake of the large contiguous block it
+// what eventually starves a connection of the memory it
 // needs — the device stays associated but can no longer POST until it reboots.
 //
 // Reserving the String up front does NOT help: Writer<::String>'s constructor
@@ -416,7 +413,12 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   // Collect up to SYNC_BATCH_SIZE rows with seq <= snapshot_seq.
   StaticJsonDocument<16384> doc;
   doc["device_id"] = identity::device_id();
+  doc["mac"] = server_link::mac();
   doc["fw_version"] = identity::fw_version();
+  // For updates over Wi-Fi: which file fits this board, and how the last one went.
+  doc["fw_variant"] = FW_VARIANT;
+  doc["ota_slot"] = ota::slot_bytes();
+  if (ota::result()[0]) doc["ota_result"] = ota::result();
   doc["sync_wall_time"] = time_source::iso8601_now();
   doc["current_boot_id"] = storage::boot_id();
   doc["current_boot_uptime_sec"] = (uint32_t)(time_source::monotonic_us() / 1000000ULL);
@@ -439,8 +441,8 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   }
 
   // Heap telemetry on EVERY POST, alongside the hourly coin-cell / RTC-drift
-  // sample above. `largest` is the biggest contiguous free block — what a TLS
-  // handshake actually needs — and `min` the low-water mark since boot. Sent per
+  // sample above. `largest` is the biggest contiguous free block and `min` the
+  // low-water mark since boot. Sent per
   // POST rather than with the hourly sample because the TREND is the point: a
   // steadily falling `free` is a leak, a falling `largest` against a flat `free`
   // is fragmentation, and only a per-POST series can tell them apart server-side.
@@ -482,14 +484,13 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     // Empty buffer. Decide whether to send a config-fetch heartbeat anyway.
     uint64_t now_us = time_source::monotonic_us();
     bool heartbeat_due =
-        s_report_cmd_done ||
+        s_report_cmd_done || s_upload_requested ||
         (s_last_successful_post_us == 0) ||
         ((now_us - s_last_successful_post_us) >=
          (uint64_t)CONFIG_HEARTBEAT_SEC * 1000000ULL);
     if (!heartbeat_due) {
       // Nothing was sent, so nothing is acked. Reporting snapshot_seq here made
-      // run_cycle() "truncate" the log on every idle cycle — a full rewrite of
-      // /log.csv every 2 min whenever it held rows above the snapshot.
+      // run_cycle() "truncate" the log on every idle cycle.
       out_acked_seq = 0;
       return true;  // recently POSTed, truly nothing to send
     }
@@ -503,59 +504,40 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   // wire. Refuse the POST instead and say what to change — the rows stay
   // buffered and ship once the body fits.
   size_t body_len = measureJson(doc);
-  if (body_len >= sizeof(s_post_body)) {
+  size_t need = server_link::sealed_size(body_len);
+  if (need > sizeof(s_post_body)) {
     LOG_PRINTF("[wifi] body %u B exceeds %u B buffer — lower SYNC_BATCH_SIZE or "
                "raise POST_BODY_BUF_BYTES\n",
-               (unsigned)body_len, (unsigned)sizeof(s_post_body));
+               (unsigned)need, (unsigned)sizeof(s_post_body));
     return false;
   }
-  serializeJson(doc, s_post_body, sizeof(s_post_body));
 
-  // Compose URL: NVS-configured host (BLE-settable) or the compiled default,
-  // then the hardcoded path. Strip any trailing slash from the host so we
-  // don't double up. Hoisted above the client so the heap guard knows whether
-  // this POST will need a TLS handshake at all.
-  String host = storage::ingest_host();
-  if (host.isEmpty()) host = INGEST_HOST_DEFAULT;
-  while (host.endsWith("/")) host.remove(host.length() - 1);
-  String url = host + INGEST_PATH;
-  bool is_https = url.startsWith("https://");
-
-  // Heap guard — see HEAP_MIN_* in config.h. Only TLS needs a big contiguous
-  // block, so a plain-HTTP bench stub is never gated.
-  if (is_https) {
-    uint32_t free_heap = esp_get_free_heap_size();
-    uint32_t largest   = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    if (free_heap < HEAP_MIN_FREE_BYTES ||
-        largest   < HEAP_MIN_LARGEST_BLOCK_BYTES) {
-      s_low_heap_cycles++;
-#if HEAP_LOW_REBOOT_CYCLES > 0
-      // Skip the POST rather than drive a handshake into a starved heap. This is
-      // only safe BECAUSE the heap watchdog will reboot us out of it: a C heap
-      // never compacts, so deferring is not itself a recovery.
-      LOG_PRINTF("[wifi] low heap — deferring POST (free=%u largest=%u, %u in a row)\n",
-                    (unsigned)free_heap, (unsigned)largest,
-                    (unsigned)s_low_heap_cycles);
-      return false;
-#else
-      // Reboot escalation is off, so deferring here would be a ONE-WAY TRIP —
-      // nothing would ever recover the device and it would go quiet for good.
-      // These thresholds are also unvalidated against this board. So report and
-      // POST anyway: a failed handshake is recoverable, a silent stop is not.
-      LOG_PRINTF("[wifi] low heap (free=%u largest=%u, %u in a row) — posting anyway\n",
-                    (unsigned)free_heap, (unsigned)largest,
-                    (unsigned)s_low_heap_cycles);
-#endif
-    } else {
-      s_low_heap_cycles = 0;
-    }
+  // Heap guard — see HEAP_MIN_* in config.h.
+  uint32_t free_heap = esp_get_free_heap_size();
+  uint32_t largest   = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  if (free_heap < HEAP_MIN_FREE_BYTES || largest < HEAP_MIN_LARGEST_BLOCK_BYTES) {
+    s_low_heap_cycles++;
+    LOG_PRINTF("[wifi] low heap (free=%u largest=%u, %u in a row)%s\n",
+               (unsigned)free_heap, (unsigned)largest, (unsigned)s_low_heap_cycles,
+               HEAP_LOW_REBOOT_CYCLES > 0 ? " — deferring POST" : "");
+    // Deferring is only safe BECAUSE the heap watchdog will reboot us out of it:
+    // a C heap never compacts. With the watchdog off, try the POST anyway.
+    if (HEAP_LOW_REBOOT_CYCLES > 0) return false;
+  } else {
+    s_low_heap_cycles = 0;
   }
 
-  // The client and HTTPClient live in an explicit scope so their destructors run
-  // BEFORE the heap is measured below. Without that, the "free heap" reading was
-  // taken while the live TLS session was still holding its buffers — on this
-  // board that is ~48 KB, so the logged figure understated real free memory by
-  // roughly that much and made a healthy device look nearly out of RAM.
+  serializeJson(doc, s_post_body, sizeof(s_post_body));
+  char req_iv[33];
+  body_len = server_link::seal(s_post_body, body_len, sizeof(s_post_body), req_iv);
+  if (body_len == 0) {
+    LOG_PRINTLN("[wifi] could not encrypt the upload — retrying next cycle");
+    return false;
+  }
+  String url = server_link::url(INGEST_PATH);
+
+  // HTTPClient lives in an explicit scope so its destructor runs BEFORE the heap
+  // is measured below; otherwise the reading includes the open connection.
   int    code = -1;
   String resp;
   uint32_t heap_pre = esp_get_free_heap_size();
@@ -568,12 +550,6 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   uint32_t hb[5] = {0, 0, 0, 0, 0};
 #endif
   {
-    WiFiClientSecure client;
-    client.setInsecure();  // TODO: cert pinning
-    // Cap the TLS handshake. Without this it sits at WiFiClientSecure's 120 s
-    // default, and a stalled handshake blocks this task past the 30 s panic
-    // watchdog — see the budget note on TLS_HANDSHAKE_TIMEOUT_S in config.h.
-    client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
     HTTPClient http;
     http.setConnectTimeout(TCP_CONNECT_TIMEOUT_MS);  // bound the TCP connect
     http.setTimeout(HTTP_TIMEOUT_MS);                // bound the response read
@@ -581,18 +557,11 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     hb[0] = esp_get_free_heap_size();   // both objects constructed
 #endif
 
-    bool ok;
-    if (is_https) {
-      ok = http.begin(client, url);
-    } else {
-      ok = http.begin(url);  // plain HTTP for bench stub
-    }
-    if (!ok) {
+    if (!http.begin(url)) {
       LOG_PRINTLN("[wifi] http.begin failed");
       return false;
     }
     http.addHeader("Content-Type", "application/json");
-    http.addHeader("X-Device-Token", DEVICE_TOKEN);
 #if HEAP_TRACE_POST
     hb[1] = esp_get_free_heap_size();   // begin() + headers
 #endif
@@ -600,13 +569,12 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     s_radio_busy = true;
     set_wifi_status(WIFI_SYNCING);
     led::signal_tx();  // flash the status LED to show data going out
-    // Feed the watchdog immediately before the blocking call: connect + handshake
-    // + response read is the longest unfed span in this task, ~23 s worst case
-    // against a 30 s panic watchdog.
+    // Feed the watchdog immediately before the blocking call: connect + response
+    // read is the longest unfed span in this task (budget: see config.h).
     esp_task_wdt_reset();
     code = http.POST((uint8_t *)s_post_body, body_len);
 #if HEAP_TRACE_POST
-    hb[2] = esp_get_free_heap_size();   // TCP connect + TLS handshake + send
+    hb[2] = esp_get_free_heap_size();   // TCP connect + send
 #endif
     resp = http.getString();
 #if HEAP_TRACE_POST
@@ -619,11 +587,11 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     hb[4] = heap_in;
 #endif
   }
-  // client + http destructed here.
+  // http destructed here.
 
   // Per-POST heap accounting:
-  //   pre  = free before the TLS session is built
-  //   in   = free while it is live; pre-in (reported as tls) is what TLS costs
+  //   pre  = free before the connection
+  //   in   = free while it is open; pre-in (reported as conn) is its cost
   //   post = free after teardown
   //   dpost= post-pre
   //
@@ -638,7 +606,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   // use these for the breakdown of where inside the POST it goes.
   {
     uint32_t heap_post = esp_get_free_heap_size();
-    LOG_PRINTF("[wifi] heap pre=%u in=%u post=%u tls=%u dpost=%+d resp=%u largest=%u min=%u\n",
+    LOG_PRINTF("[wifi] heap pre=%u in=%u post=%u conn=%u dpost=%+d resp=%u largest=%u min=%u\n",
                   (unsigned)heap_pre, (unsigned)heap_in, (unsigned)heap_post,
                   (unsigned)(heap_pre > heap_in ? heap_pre - heap_in : 0),
                   (int)((int32_t)heap_post - (int32_t)heap_pre),
@@ -648,12 +616,12 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
 #if HEAP_TRACE_POST
     // Stage-by-stage. Each figure is the delta from the previous point, so the
     // six sum exactly to dpost above:
-    //   ctor  construct WiFiClientSecure + HTTPClient
-    //   begin http.begin() and the two addHeader() calls
-    //   post  TCP connect + TLS handshake + request send  (the big negative)
+    //   ctor  construct HTTPClient
+    //   begin http.begin() and addHeader()
+    //   post  TCP connect + request send
     //   read  getString() pulling the body into resp
     //   end   http.end()
-    //   dtor  both destructors running as the scope closes
+    //   dtor  the destructor running as the scope closes
     //
     // A clean transaction has post+read taken back by end+dtor. Whatever is
     // missing from that pairing is the per-POST leak, and this names which call
@@ -671,11 +639,17 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
 
   if (code != 200) {
     LOG_PRINTF("[wifi] POST failed: code=%d body=%s\n", code, resp.c_str());
+    server_link::log_status(code);
+    return false;
+  }
+  // The request is no longer needed, so its buffer takes the decrypted reply.
+  if (!server_link::open(resp, req_iv, s_post_body, sizeof(s_post_body))) {
+    LOG_PRINTLN("[wifi] reply ignored: its signature is wrong");
     return false;
   }
   StaticJsonDocument<512> rdoc;
-  if (deserializeJson(rdoc, resp)) {
-    LOG_PRINTF("[wifi] bad response JSON: %s\n", resp.c_str());
+  if (deserializeJson(rdoc, (const char *)s_post_body)) {
+    LOG_PRINTF("[wifi] bad response JSON: %s\n", s_post_body);
     return false;
   }
   // The server stored nothing: our seq counter restarted (or a seq clashed
@@ -689,7 +663,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     return false;
   }
   if (!(rdoc["ok"] | false)) {
-    LOG_PRINTF("[wifi] server rejected: %s\n", resp.c_str());
+    LOG_PRINTF("[wifi] server rejected: %s\n", s_post_body);
     return false;
   }
   uint64_t acked = rdoc["acked_up_to_seq"] | 0;
@@ -697,6 +671,9 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
   out_acked_seq = acked;
   s_last_successful_post_us = time_source::monotonic_us();
   s_report_cmd_done = false;   // this POST carried cmd_done
+  s_upload_requested = false;
+  ota::on_upload_ok();
+  ota::offer(rdoc["ota"] | "");   // installed after this cycle, by ota::run()
 
   // Optional: a queued command from the web Devices page, {"id":N,"name":...}.
   // Carried out once per id (remembered in NVS, so a repeated reply or a
@@ -749,7 +726,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
     }
   }
 
-  // Server-time fallback: if neither the DS3231 nor NTP gave us a wall
+  // Server-time fallback: if neither the RTC nor NTP gave us a wall
   // clock, seed time_source from the server's response. The server
   // returns server_time as an ISO 8601 string (MilesWeb is in UTC by
   // default; APP_TIMEZONE in secrets.php can change that).
@@ -762,7 +739,7 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
         state_unlock();
       }
       // Persist into the RTC if it's present (even if it had been marked
-      // unavailable due to lost-power; this clears the OSF).
+      // unavailable due to lost-power; this clears its "time is invalid" flag).
       rtc::write_epoch(srv_epoch);
       LOG_PRINTF("[wifi] wall clock seeded from server_time: %s\n", srv_time);
     }
@@ -828,6 +805,10 @@ void radio_on() {
 }
 
 void request_immediate_sync() { s_immediate_sync_pending = true; }
+void request_upload() {
+  s_upload_requested = true;
+  s_immediate_sync_pending = true;
+}
 bool consume_immediate_sync_request() {
   if (!s_immediate_sync_pending) return false;
   s_immediate_sync_pending = false;
@@ -934,21 +915,27 @@ bool run_cycle() {
   // Loop until all rows up to snapshot have been acked or a POST fails.
   while (true) {
     // A backlog now drains in more, smaller POSTs (SYNC_BATCH_SIZE was cut to
-    // hold down per-POST heap), so this loop can span several TLS round trips.
+    // hold down per-POST heap), so this loop can span several round trips.
     // Feed the task WDT each pass or a large catch-up would trip it.
     esp_task_wdt_reset();
     uint64_t acked = 0;
     if (!post_batch(snapshot, acked)) break;
     if (acked > 0) {
-      storage::truncate_up_to(acked);
+      // Not cleared: the same rows would be sent again at once, over and over.
+      // Stop here; the next cycle retries.
+      if (!storage::truncate_up_to(acked)) {
+        LOG_PRINTLN("[wifi] log not cleared, trying again next cycle");
+        break;
+      }
       // Prune boot_history: any entry older than the oldest remaining row's
       // boot_id is no longer needed (server has it, device won't re-send).
-      // If /log.csv is now empty, prune everything older than the current
-      // boot so boot_history collapses to just {current_boot}.
+      // The first row is the oldest, so one row is enough: reading them all
+      // here meant re-reading the whole log after every batch. With no rows
+      // left, everything before the current boot goes.
       uint32_t min_keep = storage::boot_id();
       storage::stream_rows_up_to(UINT64_MAX, [&](const storage::RowFields &r) -> bool {
         if (r.boot_id < min_keep) min_keep = r.boot_id;
-        return true;
+        return false;
       });
       storage::prune_boot_history_below(min_keep);
 
@@ -971,7 +958,7 @@ bool run_cycle() {
 #if HEAP_TRACE_CYCLE
   // Per-phase heap deltas. Watch which column is consistently negative across
   // many cycles: connect = try_connect_known() (scan + WiFi.begin), ntp =
-  // configTzTime() + the SNTP wait, post = the TLS POST(s) and log truncation.
+  // configTzTime() + the SNTP wait, post = the POST(s) and log truncation.
   // Single-cycle values are noisy (+/-400 B); the SIGN OF THE AVERAGE is what
   // identifies the leak.
   {

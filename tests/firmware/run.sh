@@ -28,8 +28,8 @@ defs += [m.group(0) for m in re.finditer(
 open(out, 'w').write("\n".join([
     cut(ts, 'static int64_t days_from_civil', 'bool set_wall_clock'),
     cut(ts, 'time_t parse_iso8601(const char *s) {', 'String iso8601_now()'),
-    cut(st, 'static bool parse_row(', '// Strip a trailing partial line'),
-    cut(st, 'int format_row(', 'bool append_next_row('),
+    cut(st, 'static bool parse_row(', '// [host-test parse end]'),
+    cut(st, 'int format_row(', '// [host-test format end]'),
     # BOOT button gestures and the setup hotspot's stop rule, with the
     # variant's own config values.
     *defs,
@@ -61,22 +61,44 @@ PY
         -I"$WORK/libraries/ArduinoJson/src" -o "$WORK/s" "$WORK/s.cpp"
     "$WORK/s" || status=1
   fi
+  # The real storage.cpp on a fake flash: full storage, 60-day limit, power cuts.
+  # Slow, and the file is the same in every variant (checked below): once.
+  if [ "$v" = solar_monitor_ds1307 ] && [ -d "$WORK/libraries/ArduinoJson/src" ]; then
+    rm -rf "$WORK/st"; mkdir -p "$WORK/st/freertos"
+    cp "$F/storage.cpp" "$F/storage.h" "$F/config.h" "$F/secrets.h" "$HERE/fake_flash.h" "$HERE/storage_test.cpp" "$WORK/st/"
+    for h in Arduino.h LittleFS.h Preferences.h log_serial.h freertos/FreeRTOS.h freertos/semphr.h; do
+      echo '#include "fake_flash.h"' > "$WORK/st/$h"
+    done
+    g++ -std=gnu++20 -O1 -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-unused-function \
+        -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -DARDUINOJSON_ENABLE_ARDUINO_STREAM=0 \
+        -DARDUINOJSON_ENABLE_ARDUINO_PRINT=0 -DARDUINOJSON_ENABLE_PROGMEM=0 \
+        -I"$WORK/st" -I"$WORK/st/freertos" -I"$WORK/libraries/ArduinoJson/src" -o "$WORK/st/t" "$WORK/st/storage_test.cpp"
+    STORAGE_TMP="$WORK/st" "$WORK/st/t" || status=1
+  fi
+done
+# Files that do not depend on the hardware are the same in every variant.
+for v in solar_monitor_SSD1306_ds3231 solar_monitor_SSD1306_ds1307; do
+  for f in "$ROOT/firmware/solar_monitor_ds1307"/*; do
+    b=$(basename "$f")
+    case "$b" in config.h|secrets.h|rtc.cpp|*.ino) continue ;; esac
+    cmp -s "$f" "$ROOT/firmware/$v/$b" || { echo "FAIL $v/$b differs from solar_monitor_ds1307"; status=1; }
+  done
 done
 # The Wi-Fi test build is a copy of solar_monitor_ds1307 with fake pzem / rtc /
-# coin_cell and its own .ino, config.h (FW_VERSION) and identity.cpp (test-
+# coin_cell and its own .ino, config.h (FW_VERSION, FW_VARIANT) and identity.cpp (test-
 # prefix). Everything else must stay identical, or the test build would be
 # testing old code.
 REAL="$ROOT/firmware/solar_monitor_ds1307"; TEST="$ROOT/firmware/solar_monitor_wifi_test"
 for f in "$REAL"/*; do
   b=$(basename "$f")
   case "$b" in
-    pzem.cpp|rtc.cpp|coin_cell.cpp|config.h|identity.cpp|solar_monitor_ds1307.ino) continue ;;
+    pzem.cpp|rtc.cpp|coin_cell.cpp|config.h|secrets.h|identity.cpp|solar_monitor_ds1307.ino) continue ;;
   esac
   cmp -s "$f" "$TEST/$b" || { echo "FAIL copy $b from solar_monitor_ds1307 into solar_monitor_wifi_test"; status=1; }
 done
-# config.h may differ only in FW_VERSION.
-if [ "$(diff <(grep -v '^#define FW_VERSION' "$REAL/config.h") <(grep -v '^#define FW_VERSION' "$TEST/config.h"))" != "" ]; then
-  echo "FAIL solar_monitor_wifi_test/config.h differs from solar_monitor_ds1307's beyond FW_VERSION"; status=1
+# config.h may differ only in FW_VERSION and FW_VARIANT.
+if [ "$(diff <(grep -Ev '^#define FW_(VERSION|VARIANT)' "$REAL/config.h") <(grep -Ev '^#define FW_(VERSION|VARIANT)' "$TEST/config.h"))" != "" ]; then
+  echo "FAIL solar_monitor_wifi_test/config.h differs from solar_monitor_ds1307's beyond FW_VERSION / FW_VARIANT"; status=1
 fi
 echo "== wifi test build: in step with solar_monitor_ds1307"
 
