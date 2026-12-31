@@ -461,10 +461,11 @@ static void connectivity_task(void *) {
   // the rest of the system settle.
   bool first_cycle = true;
   // Stuck-Wi-Fi escalation state (see the watchdog block below). Seconds spent
-  // ASSOCIATED without a successful POST; reset by a dropped link or a POST.
+  // ASSOCIATED without reaching the server; reset by a dropped link or an answer.
   uint32_t stuck_wifi_sec   = 0;
-  uint32_t last_since_post  = UINT32_MAX;
+  uint32_t last_since_reached = UINT32_MAX;
   bool     stuck_reconnect_tried = false;
+  bool     stuck_reconnecting = false;   // off the network by our own doing
 
   for (;;) {
     esp_task_wdt_reset();
@@ -526,22 +527,26 @@ static void connectivity_task(void *) {
     //    600 s reassociation ~10 min after every upload, dropping Wi-Fi
     //    every 15 minutes.
     // With rows waiting, a cycle (every WIFI_SCAN_INTERVAL_SEC) POSTs them, so
-    // 600 s of that without a POST landing is ~5 failed cycles: a real fault.
-    // Any POST landing drives seconds_since_last_successful_post() backwards,
-    // which is how a recovery is detected.
+    // 600 s of that without reaching the server is ~5 failed cycles: a real
+    // fault. Any answer, an error such as 500 included, drives
+    // seconds_since_server_reached() backwards, which is how a recovery is
+    // detected: the link works, so there is nothing to recover.
     {
       uint32_t since_post = wifi_sync::seconds_since_last_successful_post();
-      if (!wifi_sync::is_associated() || since_post == UINT32_MAX ||
+      uint32_t since_reached = wifi_sync::seconds_since_server_reached();
+      const bool associated = wifi_sync::is_associated();
+      if (associated) stuck_reconnecting = false;
+      if ((!associated && !stuck_reconnecting) || since_post == UINT32_MAX ||
           storage::current_unsynced_count() == 0) {
         stuck_wifi_sec = 0;        // offline, nothing posted yet this boot,
         stuck_reconnect_tried = false;  // or nothing waiting to be posted
-      } else if (since_post < last_since_post) {
-        stuck_wifi_sec = 0;        // a POST just landed
+      } else if (since_reached < last_since_reached) {
+        stuck_wifi_sec = 0;        // the server just answered
         stuck_reconnect_tried = false;
-      } else {
+      } else if (associated) {
         stuck_wifi_sec++;          // associated, and still nothing gets through
-      }
-      last_since_post = since_post;
+      }                            // else: our own reconnect below - hold
+      last_since_reached = since_reached;
     }
 
     // Escalation 1: reconnect. A stale association survives WL_CONNECTED, and
@@ -552,14 +557,20 @@ static void connectivity_task(void *) {
 #if STUCK_WIFI_REASSOC_SEC > 0
     if (stuck_wifi_sec >= STUCK_WIFI_REASSOC_SEC && !stuck_reconnect_tried &&
         !setup_ap::active()) {
-      LOG_PRINTF("[health] stuck-wifi: associated but no POST for %u s — reconnecting Wi-Fi\n",
+      LOG_PRINTF("[health] stuck-wifi: associated but server not reached for %u s — reconnecting Wi-Fi\n",
                  (unsigned)stuck_wifi_sec);
       stuck_reconnect_tried = true;
+      stuck_reconnecting = true;   // hold the counter, or step 2 is never reached
       wifi_sync::radio_off();
-      // A few seconds fully off, so the access point also sees us leave and
-      // the next connect starts from scratch. 1 s slices keep the task WDT fed.
-      for (int i = 0; i < 5; ++i) {
+      // Fully off for a while, so the access point also sees us leave and the
+      // next connect starts from scratch. 1 s slices keep the task WDT fed, a
+      // connected phone served, and the BOOT button able to open the setup
+      // hotspot, which then takes the radio over.
+      for (int i = 0; i < STUCK_WIFI_OFF_SEC; ++i) {
         esp_task_wdt_reset();
+        ble_service::tick();
+        setup_ap::tick();
+        if (setup_ap::active()) break;
         vTaskDelay(pdMS_TO_TICKS(1000));
       }
       wifi_sync::radio_on();
@@ -571,7 +582,7 @@ static void connectivity_task(void *) {
 
     // Escalation 2: reboot, if reassociating did not help either.
     if (stuck_wifi_sec >= STUCK_WIFI_REBOOT_SEC) {
-      LOG_PRINTF("[health] stuck-wifi watchdog: associated but no POST for %u s, restarting\n",
+      LOG_PRINTF("[health] stuck-wifi watchdog: associated but server not reached for %u s, restarting\n",
                  (unsigned)stuck_wifi_sec);
       delay(100);
       esp_restart();

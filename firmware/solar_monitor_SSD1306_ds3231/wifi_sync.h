@@ -47,6 +47,11 @@ uint32_t scan_results_version();
 // in the connectivity task.
 uint32_t seconds_since_last_successful_post();
 
+// Seconds since the server last answered at all, an error such as 500 included.
+// UINT32_MAX if it has not since boot. This is what proves the Wi-Fi link
+// works, so the stuck-Wi-Fi watchdog counts from it.
+uint32_t seconds_since_server_reached();
+
 // Consecutive Wi-Fi cycles whose POST the heap guard deferred because free heap
 // or the largest contiguous free block was below the HEAP_MIN_* thresholds in
 // config.h. Reset to 0 by any cycle with a healthy heap. The heap watchdog in

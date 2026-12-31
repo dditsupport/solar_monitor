@@ -176,7 +176,7 @@
 // "Stuck" watchdogs. Independent of the task WDT (which catches frozen
 // tasks within 30 s) — these catch the subtler failure modes where every
 // task keeps running but the radio is silently dead.
-//   STUCK_WIFI: time since last successful ingest POST. Only trips after
+//   STUCK_WIFI: time associated without reaching the server. Only trips after
 //               at least one successful POST has ever happened — so a
 //               brand-new device with no Wi-Fi credentials won't reboot.
 //   STUCK_BLE:  time since BLE was last 'alive' (advertising or connected).
@@ -192,26 +192,30 @@
 //
 // The real fault signal is being ASSOCIATED and still unable to POST. So the
 // counter now only advances while WiFi.isConnected() with rows waiting to go
-// out, and resets whenever the link drops, the buffer is empty or a POST
-// lands. (An empty buffer has nothing to POST until the next row, a log
-// interval away: counting that idle time tripped the reassociation ~10 min
-// after every upload.) Because that can no longer be tripped by ordinary
+// out, and resets whenever the link drops, the buffer is empty or the server
+// answers (an error such as 500 counts: the link works, and neither a reconnect
+// nor a reboot can fix the server). (An empty buffer has nothing to POST until
+// the next row, a log interval away: counting that idle time tripped the
+// reassociation ~10 min after every upload.) Because that can no longer be tripped by ordinary
 // offline time, the thresholds are safe to make aggressive — the old 6 h was
 // both too eager (fired when nothing was wrong) and too slow (hours before
 // reacting when something was).
 //
 // Escalation, cheapest first:
 //   STUCK_WIFI_REASSOC_SEC — force a Wi-Fi reconnect: drop the association,
-//     power the Wi-Fi PHY down for a few seconds, then connect from scratch with
-//     a fresh DHCP lease and DNS servers. A stale association is the usual cause
-//     and this costs one sync interval instead of a reboot. BLE is left alone.
+//     power the Wi-Fi PHY down for STUCK_WIFI_OFF_SEC, then connect from scratch
+//     with a fresh DHCP lease and DNS servers. A stale association is the usual
+//     cause and this costs one sync interval instead of a reboot. BLE is left alone.
 //     0 disables.
-//   STUCK_WIFI_REBOOT_SEC  — if reassociating did not help either, reboot.
+//   STUCK_WIFI_REBOOT_SEC  — if reassociating did not help either, reboot. The
+//     disconnect caused by the step above holds the counter instead of
+//     resetting it; otherwise this step could never be reached.
 // A boot that has never posted at all is exempt from both (a fresh or
 // unprovisioned device must not reboot itself); the heap watchdog and the TLS
 // handshake cap cover the ways a first POST can fail.
-#define STUCK_WIFI_REASSOC_SEC  600       // 10 min associated, nothing posted
-#define STUCK_WIFI_REBOOT_SEC   1800      // 30 min associated, nothing posted
+#define STUCK_WIFI_REASSOC_SEC  600       // 10 min associated, server not reached
+#define STUCK_WIFI_REBOOT_SEC   1800      // 30 min associated, server not reached
+#define STUCK_WIFI_OFF_SEC      45        // Wi-Fi off this long before reconnecting
 
 // ---------- Nightly scheduled reboot ----------
 // Reboot once a day in the small hours for a clean slate: fresh heap — the one

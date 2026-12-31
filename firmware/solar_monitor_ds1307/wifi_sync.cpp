@@ -296,6 +296,7 @@ static uint64_t s_last_ntp_attempt_us = 0;
 // Last successful ingest POST timestamp (monotonic-us) for the stuck-Wi-Fi
 // watchdog. Sentinel 0 means "never since boot".
 static uint64_t s_last_post_us = 0;
+static uint64_t s_last_reached_us = 0;   // see seconds_since_server_reached()
 
 // RTC drift monitoring. Once per RTC_DRIFT_LOG_INTERVAL_SEC we capture the
 // signed difference (RTC epoch - NTP epoch) just before any writeback, and
@@ -637,6 +638,12 @@ static bool post_batch(uint64_t snapshot_seq, uint64_t &out_acked_seq) {
 #endif
   }
 
+  // Any HTTP status, an error such as 500 included, or a read timeout (it
+  // connected, the answer was slow) proves the Wi-Fi link works.
+  if (code > 0 || code == HTTPC_ERROR_READ_TIMEOUT) {
+    s_last_reached_us = time_source::monotonic_us();
+  }
+
   if (code != 200) {
     LOG_PRINTF("[wifi] POST failed: code=%d body=%s\n", code, resp.c_str());
     server_link::log_status(code);
@@ -762,6 +769,11 @@ uint8_t last_disconnect_reason() { return s_last_disc_reason; }
 uint32_t seconds_since_last_successful_post() {
   if (s_last_post_us == 0) return UINT32_MAX;
   return (uint32_t)((time_source::monotonic_us() - s_last_post_us) / 1000000ULL);
+}
+
+uint32_t seconds_since_server_reached() {
+  if (s_last_reached_us == 0) return UINT32_MAX;
+  return (uint32_t)((time_source::monotonic_us() - s_last_reached_us) / 1000000ULL);
 }
 
 void begin() {
